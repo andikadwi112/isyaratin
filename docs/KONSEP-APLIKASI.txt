@@ -253,8 +253,21 @@ Keduanya cukup membuka browser, tanpa instal aplikasi.
  Artinya: dataset publik cukup sebagai DASAR dan untuk animasi kamus, tapi
  akurasi pengenalan naik banyak jika tim menambah rekaman sendiri.
 
- Kosakata kata: dataset WL-BISINDO (32 kata, CC BY-NC 4.0, varian Banten)
- hanya tersedia lewat Kaggle (perlu login), belum diimpor.
+ Kosakata kata: WL-BISINDO (Kaggle, CC BY-NC 4.0, varian Banten), 32 kata:
+ air, belajar, cari, hari, ingat, lagi, maaf, makan, motor, saya, terima kasih,
+ tuli, apa, siapa, kapan, di mana, mengapa, bagaimana, merah, kuning, hijau,
+ hitam, dengar, berangkat, datang, teman, keluarga, rumah, pagi, siang, sore,
+ malam. 560 video diproses (4 per peraga per kata), dipilih 280 contoh paling
+ representatif (2 per peraga per kata, medoid DTW).
+
+ Hasil uji kata pada PERAGA BARU (leave-one-signer-out, jujur):
+  - klasifikasi (isyarat sudah dipotong): +-61-67% dari 32 kata (acak = 3%)
+  - deteksi real-time tanpa tombol (simulasi streaming): +-61% benar,
+    +-18% sempat salah deteksi, +-26% tidak terdeteksi
+ Temuan audit penting: sebelum diperbaiki, deteksi real-time kata = 0% karena
+ batasan rentang SPRING menolak jalur terbaik. Sudah diperbaiki dengan pola
+ langkah DTW terbatas + ambang otomatis per kata.
+ Kinerja: kamus 506 contoh dimuat 0,3 dtk; 1,7 ms per frame kamera.
 
 11. KETERBATASAN (JUJUR UNTUK PRESENTASI)
 -----------------------------------------

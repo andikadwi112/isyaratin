@@ -325,6 +325,9 @@ export class CallSession {
   setRole(role: Role) { this.me = { ...this.me, role }; this.sendWs({ type: 'role', role }); }
   sendState(state: PeerState) { this.sendWs({ type: 'state', state }); }
 
+  /** Pulihkan jalur media (dipakai saat video lawan berhenti padahal koneksi tampak tersambung). */
+  restartIce() { if (this.pc && this.pc.connectionState !== 'closed') this.pc.restartIce(); }
+
   /** Tambahkan track baru (mis. kamera/mic yang baru diizinkan) ke panggilan yang sedang berjalan. */
   addLocalTrack(track: MediaStreamTrack) {
     const pc = this.pc;

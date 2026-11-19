@@ -88,6 +88,14 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
   const [panelOpen, setPanelOpen] = useState(true);
   const [mediaIssue, setMediaIssue] = useState<MediaIssue>({});
   const [remoteHasVideo, setRemoteHasVideo] = useState(false);
+  const [needTap, setNeedTap] = useState(false);
+  // "ada gambar" = elemen video sudah menerima frame (lebih andal daripada event mute/unmute di Safari)
+  const checkRemoteVideo = useCallback(() => {
+    const v = remoteV.current;
+    const s = v?.srcObject as MediaStream | null;
+    setRemoteHasVideo(!!v && !!s && s.getVideoTracks().some((t) => t.readyState === 'live') && v.videoWidth > 0 && v.readyState >= 2);
+  }, []);
+  useEffect(() => { const iv = window.setInterval(checkRemoteVideo, 1000); return () => clearInterval(iv); }, [checkRemoteVideo]);
 
   // Tuli
   const [signing, setSigning] = useState(isTuli);
@@ -135,9 +143,13 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
         peerState: setPeerState,
         stats: setStats,
         remoteStream: (s) => {
-          if (remoteV.current && remoteV.current.srcObject !== s) remoteV.current.srcObject = s;
+          const v = remoteV.current;
+          if (v && v.srcObject !== s) {
+            v.srcObject = s;
+            if (s) v.play().then(() => setNeedTap(false)).catch((e) => { if (e?.name === 'NotAllowedError') setNeedTap(true); });
+          }
           setHasRemote(!!s && s.getTracks().length > 0);
-          setRemoteHasVideo(!!s && s.getVideoTracks().some((t) => t.readyState === 'live' && !t.muted));
+          checkRemoteVideo();
         },
         caption: (c) => {
           if (!c.text) {
@@ -181,6 +193,17 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
       hasVideo: !!s && s.getVideoTracks().length > 0, hasAudio: !!s && s.getAudioTracks().length > 0,
     });
   }, [mic, cam, listening, signing, status, mediaIssue]);
+
+  const stallRef = useRef(0);
+  useEffect(() => {
+    if (status !== 'connected' || !stats) return;
+    const peerCamOn = peerState.hasVideo !== false && peerState.cam !== false;
+    if (peerCamOn && stats.fps === 0) stallRef.current++; else stallRef.current = 0;
+    if (stallRef.current === 4) { // ±8 detik tanpa frame video
+      callRef.current?.restartIce();
+      toast('Video lawan bicara terhenti, mencoba memulihkan sambungan…');
+    }
+  }, [stats, status, peerState.hasVideo, peerState.cam, toast]);
 
   // ganti peran di tengah panggilan: fitur menyesuaikan, koneksi video tetap
   const changeRole = (next: Role) => {
@@ -252,7 +275,8 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
 
   // ---- Dengar: suara → teks ----
   useEffect(() => {
-    if (isTuli || !listening || !mic) { setMyLive(''); return; }
+    const hasMic = !!streamRef.current?.getAudioTracks().some((t) => t.readyState === 'live');
+    if (isTuli || !listening || !mic || !streamReady || !hasMic) { setMyLive(''); return; }
     let id = uid();
     const stt = new SpeechToText(
       (text, final) => {
@@ -267,7 +291,7 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
       stt.stop();
       callRef.current?.sendCaption({ id, text: '', final: false, source: 'speech' }); // hapus teks sementara di layar lawan
     };
-  }, [isTuli, listening, mic, toast, upsert]);
+  }, [isTuli, listening, mic, streamReady, mediaIssue.audio, toast, upsert]);
 
   // ---- aksi ----
   const sendText = (text: string) => {
@@ -306,7 +330,13 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
           <button className="pill subtle btn-pill" onClick={copyInvite}><Icon name="link" size={14} /> {code}</button>
         </div>
 
-        <video ref={remoteV} className={`remote ${hasRemote ? '' : 'hidden'}`} autoPlay playsInline />
+        <video ref={remoteV} className={`remote ${hasRemote ? '' : 'hidden'}`} autoPlay playsInline
+          onLoadedData={checkRemoteVideo} onResize={checkRemoteVideo} onPlaying={checkRemoteVideo} />
+        {needTap && hasRemote && (
+          <button className="tap-to-play" onClick={() => remoteV.current?.play().then(() => setNeedTap(false)).catch(() => {})}>
+            <Icon name="play" size={28} /> Ketuk untuk menampilkan video & suara lawan bicara
+          </button>
+        )}
         {peer && hasRemote && (!remoteHasVideo || peerState.cam === false) && (
           <div className="waiting no-video">
             <div className="avatar" aria-hidden="true">{peer.name.slice(0, 1).toUpperCase()}</div>

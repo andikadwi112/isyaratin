@@ -135,24 +135,25 @@ export function trimFrames(frames: Frame[]): Frame[] {
   return frames.slice(a, b + 1);
 }
 
+/**
+ * DTW dengan pola langkah terbatas (sama dengan versi streaming):
+ * tiap frame input maju 0, 1, atau 2 frame template → gerakan boleh 2× lebih cepat, atau lebih lambat.
+ * Biaya dinormalisasi per frame input.
+ */
 export function dtwCost(A: Feat[], B: Feat[]): number {
   const n = A.length, m = B.length;
   let prev = new Float64Array(m + 1).fill(Infinity);
-  let prevL = new Float64Array(m + 1);
   prev[0] = 0;
-  let cur = new Float64Array(m + 1), curL = new Float64Array(m + 1);
+  let cur = new Float64Array(m + 1);
   for (let i = 1; i <= n; i++) {
-    cur[0] = Infinity; curL[0] = 0;
+    cur.fill(Infinity);
     for (let j = 1; j <= m; j++) {
-      const c = frameDist(A[i - 1], B[j - 1], true);
-      let best = prev[j - 1], bl = prevL[j - 1];
-      if (prev[j] < best) { best = prev[j]; bl = prevL[j]; }
-      if (cur[j - 1] < best) { best = cur[j - 1]; bl = curL[j - 1]; }
-      cur[j] = c + best; curL[j] = bl + 1;
+      const best = Math.min(prev[j - 1], prev[j], j >= 2 ? prev[j - 2] : Infinity);
+      if (best < Infinity) cur[j] = best + frameDist(A[i - 1], B[j - 1], true);
     }
-    [prev, cur] = [cur, prev]; [prevL, curL] = [curL, prevL];
+    [prev, cur] = [cur, prev];
   }
-  return prev[m] / prevL[m];
+  return prev[m] / n;
 }
 
 function percentile(xs: number[], p: number) {
@@ -163,6 +164,8 @@ function percentile(xs: number[], p: number) {
 
 // ---------- SPRING: streaming subsequence DTW ----------
 class SpringTemplate {
+  // D[j] = biaya kumulatif terbaik yang berakhir di frame template j pada frame input terakhir
+  // L[j] = jumlah frame input di jalur itu; S[j] = indeks frame input awal
   D: Float64Array; L: Float64Array; S: Float64Array;
   nD: Float64Array; nL: Float64Array; nS: Float64Array;
   constructor(public label: string, public seq: Feat[], public stride = 1) {
@@ -171,25 +174,30 @@ class SpringTemplate {
     this.nD = new Float64Array(m); this.nL = new Float64Array(m); this.nS = new Float64Array(m);
     this.reset();
   }
-  reset() { this.D.fill(Infinity); this.D[0] = 0; this.L.fill(0); }
-  /** Masukkan 1 frame input (indeks idx). Mengembalikan biaya ternormalisasi kecocokan yang berakhir di frame ini. */
+  reset() { this.D.fill(Infinity); this.D[0] = 0; this.L.fill(0); this.S.fill(0); }
+  /**
+   * Streaming subsequence DTW (SPRING) dengan pola langkah terbatas:
+   * frame input baru boleh maju 0 (input melambat), 1, atau 2 (input 2× lebih cepat) frame template.
+   * Kolom 0 selalu 0 → kecocokan boleh mulai kapan saja. Mengembalikan biaya rata-rata per frame input
+   * untuk kecocokan yang berakhir di frame ini.
+   */
   step(x: Feat, idx: number): number {
     const T = this.seq, m = T.length;
     const { D, L, S, nD, nL, nS } = this;
-    nD[0] = 0; nL[0] = 0; nS[0] = idx;
-    for (let i = 1; i <= m; i++) {
-      const c = frameDist(x, T[i - 1], true);
-      // diagonal, horizontal (frame input baru, frame template sama), vertikal
-      let best = D[i - 1], bl = L[i - 1], bs = i - 1 === 0 ? idx : S[i - 1];
-      if (D[i] < best) { best = D[i]; bl = L[i]; bs = S[i]; }
-      if (nD[i - 1] < best) { best = nD[i - 1]; bl = nL[i - 1]; bs = nS[i - 1]; }
-      nD[i] = c + best; nL[i] = bl + 1; nS[i] = bs;
+    nD[0] = 0; nL[0] = 0; nS[0] = idx + 1;
+    for (let j = 1; j <= m; j++) {
+      // kandidat asal: (input-1, j-1), (input-1, j), (input-1, j-2)
+      let best = D[j - 1], bl = L[j - 1], bs = j - 1 === 0 ? idx : S[j - 1];
+      if (D[j] < best) { best = D[j]; bl = L[j]; bs = S[j]; }
+      if (j >= 2 && D[j - 2] < best) { best = D[j - 2]; bl = L[j - 2]; bs = j - 2 === 0 ? idx : S[j - 2]; }
+      if (best === Infinity) { nD[j] = Infinity; nL[j] = 0; nS[j] = idx; continue; }
+      nD[j] = best + frameDist(x, T[j - 1], true); nL[j] = bl + 1; nS[j] = bs;
     }
     this.D = nD; this.L = nL; this.S = nS; this.nD = D; this.nL = L; this.nS = S;
-    const span = idx - this.S[m] + 1;
+    const span = this.L[m];
     const len = m * this.stride; // panjang asli template (dalam frame 15 fps)
-    if (!Number.isFinite(this.D[m]) || span < len * 0.5 || span > len * 2.2) return Infinity;
-    return this.D[m] / this.L[m];
+    if (!Number.isFinite(this.D[m]) || span < Math.max(3, len * 0.45) || span > len * 2.5) return Infinity;
+    return this.D[m] / span;
   }
 }
 
@@ -208,6 +216,10 @@ export class Recognizer {
   private templates: SpringTemplate[] = [];
   thrStatic = 0.22;
   thrDyn = 0.3;
+  /** ambang per kata (dinamis), dikalibrasi dari variasi antar-contoh kata itu */
+  thrDynByLabel = new Map<string, number>();
+  static DYN_THR_MULT = Number((globalThis as any).__DYN_MULT ?? 1.6);
+  static DYN_MARGIN = Number((globalThis as any).__DYN_MARGIN ?? 0.88);
   sensitivity = 1; // > 1 = lebih mudah menerima (lebih longgar)
   labels: { static: string[]; dynamic: string[] } = { static: [], dynamic: [] };
 
@@ -270,20 +282,30 @@ export class Recognizer {
     const ps = percentile(intra, 0.8);
     this.thrStatic = Number.isFinite(ps) ? Math.min(0.4, Math.max(0.12, ps * 1.8)) : 0.22;
 
-    const dIntra: number[] = [];
+    // ambang dinamis per kata: persentil-80 biaya DTW antar contoh kata yang sama
+    const all: number[] = [];
+    this.thrDynByLabel.clear();
     const byLabel = new Map<string, SpringTemplate[]>();
     for (const t of this.templates) { if (!byLabel.has(t.label)) byLabel.set(t.label, []); byLabel.get(t.label)!.push(t); }
-    for (const ts of byLabel.values()) {
-      for (let i = 0; i < ts.length && i < 6; i++) for (let j = i + 1; j < ts.length && j < 6; j++) dIntra.push(dtwCost(ts[i].seq, ts[j].seq));
+    for (const [label, ts] of byLabel) {
+      const costs: number[] = [];
+      for (let i = 0; i < ts.length && i < 8; i++) for (let j = 0; j < ts.length && j < 8; j++) {
+        if (i === j) continue;
+        const c = dtwCost(ts[i].seq, ts[j].seq);
+        if (Number.isFinite(c)) costs.push(c);
+      }
+      const p = percentile(costs, 0.8);
+      if (Number.isFinite(p)) { this.thrDynByLabel.set(label, Math.min(1.2, Math.max(0.15, p * Recognizer.DYN_THR_MULT))); all.push(p); }
     }
-    const pd = percentile(dIntra, 0.8);
-    this.thrDyn = Number.isFinite(pd) ? Math.min(0.5, Math.max(0.15, pd * 1.5)) : 0.3;
+    const pd = percentile(all, 0.5);
+    this.thrDyn = Number.isFinite(pd) ? Math.min(1.2, Math.max(0.15, pd * Recognizer.DYN_THR_MULT)) : 0.3;
   }
 
   resetState() {
     this.fz.reset(); this.dynFz.reset();
     for (const t of this.templates) t.reset();
     this.stableLabel = ''; this.stableCount = 0; this.lastEmitted = ''; this.cand = null;
+    this.lastDynT = 0; this.dynIdx = 0; this.cooldownUntil = 0;
   }
 
   get ready() { return this.staticPts.length > 0 || this.templates.length > 0; }
@@ -330,11 +352,11 @@ export class Recognizer {
         if (c < (perLabel.get(tp.label) ?? Infinity)) perLabel.set(tp.label, c);
       }
       const ranked = [...perLabel.entries()].sort((a, b) => a[1] - b[1]);
-      const thr = this.thrDyn * this.sensitivity;
       const [bl, bc] = ranked[0] ?? ['', Infinity];
+      const thr = (this.thrDynByLabel.get(bl) ?? this.thrDyn) * this.sensitivity;
       const second = ranked[1]?.[1] ?? Infinity;
       this.live.dynBest = Number.isFinite(bc) ? { label: bl, cost: bc, thr } : null;
-      const ok = hands && bc < thr && bc < second * 0.9 && t > this.cooldownUntil;
+      const ok = hands && bc < thr && bc < second * Recognizer.DYN_MARGIN && t > this.cooldownUntil;
       if (ok) {
         if (!this.cand || bc < this.cand.cost) this.cand = { label: bl, cost: bc, age: 0 };
         else this.cand.age++;

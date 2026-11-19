@@ -34,12 +34,13 @@ for (const sg of signers) {
     const q = prep(s.frames);
     const best = new Map<string, number>();
     for (const t of tpl) { const c = dtwCost(q, t.seq); if (c < (best.get(t.label) ?? Infinity)) best.set(t.label, c); }
-    const pred = [...best.entries()].sort((a, b) => a[1] - b[1])[0][0];
+    const ranked = [...best.entries()].filter(([, c]) => Number.isFinite(c)).sort((a, b) => a[1] - b[1]);
+    const pred = ranked[0]?.[0] ?? '-';
     tot++; if (pred === s.label) ok++; else conf.set(`${s.label}->${pred}`, (conf.get(`${s.label}->${pred}`) || 0) + 1);
   }
   // (2) streaming: diam 1 dtk, isyarat, diam 1,5 dtk — sama seperti di aplikasi
   const rec = new Recognizer(); rec.load(train);
-  for (const s of test.slice(0, 64)) {
+  for (const s of test.slice(0, Number(process.env.NSTREAM || 64))) {
     rec.resetState();
     let t = 0; const evs: string[] = [];
     const feed = (f: Frame, dt: number) => { t += dt; const e = rec.push(f, t); if (e && e.kind === 'dynamic') evs.push(e.label); };
@@ -52,7 +53,7 @@ for (const sg of signers) {
     if (evs.some((e) => e !== s.label)) sWrong++;
   }
 }
-const nStream = signers.length * Math.min(64, data.length / signers.length);
+let nStream = 0; for (const sg of signers) nStream += Math.min(Number(process.env.NSTREAM || 64), data.filter((s: any) => s.signer === sg).length);
 console.log(`template/kata: ${PER} | klasifikasi peraga baru: ${(100 * ok / tot).toFixed(1)}% (${ok}/${tot})`);
 console.log(`streaming: terdeteksi benar ${(100 * sOk / nStream).toFixed(1)}%, ada deteksi salah ${(100 * sWrong / nStream).toFixed(1)}%, tidak terdeteksi apa pun ${(100 * (nStream - sAny) / nStream).toFixed(1)}%`);
 console.log('tertukar terbanyak:', [...conf.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([k, v]) => `${k}(${v})`).join(' '));
