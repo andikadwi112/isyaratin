@@ -60,6 +60,8 @@ export const SignPlayer = forwardRef<SignPlayerHandle, { samples: Sample[]; clas
     }, [samples]);
     const dictRef = useRef(dict);
     dictRef.current = dict;
+    const onIdleRef = useRef(onIdle);
+    onIdleRef.current = onIdle;
 
     useImperativeHandle(ref, () => ({
       enqueue(text) { queue.current.push(...buildItems(text, dictRef.current)); setPending(queue.current.length); },
@@ -80,7 +82,7 @@ export const SignPlayer = forwardRef<SignPlayerHandle, { samples: Sample[]; clas
           setPending(queue.current.length);
           if (!item) {
             if (cur) { cur = null; setLabel(null); ctx.clearRect(0, 0, cv.width, cv.height); }
-            if (!idleNotified) { idleNotified = true; onIdle?.(); }
+            if (!idleNotified) { idleNotified = true; onIdleRef.current?.(); }
             return;
           }
           idleNotified = false;
@@ -120,7 +122,7 @@ export const SignPlayer = forwardRef<SignPlayerHandle, { samples: Sample[]; clas
       };
       raf = requestAnimationFrame(loop);
       return () => cancelAnimationFrame(raf);
-    }, [onIdle]);
+    }, []);
 
     return (
       <div className={`signplayer ${className ?? ''}`}>

@@ -145,7 +145,7 @@ function percentile(xs: number[], p: number) {
 class SpringTemplate {
   D: Float64Array; L: Float64Array; S: Float64Array;
   nD: Float64Array; nL: Float64Array; nS: Float64Array;
-  constructor(public label: string, public seq: Feat[]) {
+  constructor(public label: string, public seq: Feat[], public stride = 1) {
     const m = seq.length + 1;
     this.D = new Float64Array(m); this.L = new Float64Array(m); this.S = new Float64Array(m);
     this.nD = new Float64Array(m); this.nL = new Float64Array(m); this.nS = new Float64Array(m);
@@ -167,7 +167,8 @@ class SpringTemplate {
     }
     this.D = nD; this.L = nL; this.S = nS; this.nD = D; this.nL = L; this.nS = S;
     const span = idx - this.S[m] + 1;
-    if (!Number.isFinite(this.D[m]) || span < m * 0.5 || span > m * 2.2) return Infinity;
+    const len = m * this.stride; // panjang asli template (dalam frame 15 fps)
+    if (!Number.isFinite(this.D[m]) || span < len * 0.5 || span > len * 2.2) return Infinity;
     return this.D[m] / this.L[m];
   }
 }
@@ -219,8 +220,9 @@ export class Recognizer {
       const fr = resampleByTime(trimFrames(s.frames));
       if (fr.length < 4) continue;
       let seq = featurizeSeq(fr, DYN_FPS);
-      if (seq.length > 40) seq = seq.filter((_, i) => i % Math.ceil(seq.length / 40) === 0);
-      this.templates.push(new SpringTemplate(s.label, seq));
+      const stride = seq.length > 40 ? Math.ceil(seq.length / 40) : 1;
+      if (stride > 1) seq = seq.filter((_, i) => i % stride === 0);
+      this.templates.push(new SpringTemplate(s.label, seq, stride));
     }
     this.labels = {
       static: [...new Set(statics.map((s) => s.label))].sort(),

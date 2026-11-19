@@ -14,6 +14,11 @@ export const ttsSupported = typeof speechSynthesis !== 'undefined';
 
 export type SttState = 'off' | 'listening' | 'error' | 'unsupported';
 
+// Selama TTS berbicara (+ jeda pendek), hasil pengenalan suara diabaikan agar suara
+// dari speaker tidak ikut ditranskripsi dan dikirim balik ke lawan bicara.
+let muteUntil = 0;
+const sttMuted = () => performance.now() < muteUntil || (ttsSupported && speechSynthesis.speaking);
+
 export class SpeechToText {
   private rec: SR | null = null;
   private active = false;
@@ -41,6 +46,7 @@ export class SpeechToText {
     rec.maxAlternatives = 1;
     rec.onstart = () => { this.lastStart = performance.now(); this.onState('listening'); };
     rec.onresult = (e: any) => {
+      if (sttMuted()) return;
       let interim = '';
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const r = e.results[i];
@@ -54,6 +60,8 @@ export class SpeechToText {
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
         this.active = false;
         this.onState('error', 'Izin mikrofon / layanan pengenalan suara ditolak');
+      } else if (e.error === 'audio-capture') {
+        this.onState('error', 'Mikrofon sedang dipakai aplikasi lain. Di sebagian HP Android, teks ucapan tidak bisa berjalan bersamaan dengan panggilan; gunakan kolom ketik bila perlu.');
       } else if (e.error !== 'no-speech' && e.error !== 'aborted') {
         this.onState('error', e.error);
       }
@@ -94,8 +102,16 @@ export function speak(text: string, rate = 1) {
   u.lang = 'id-ID';
   if (voice) u.voice = voice;
   u.rate = rate;
+  u.onstart = () => { muteUntil = performance.now() + 30_000; };
+  u.onend = u.onerror = () => { muteUntil = performance.now() + 700; };
   speechSynthesis.speak(u);
 }
 
-export function stopSpeaking() { if (ttsSupported) speechSynthesis.cancel(); }
+export function stopSpeaking() { if (ttsSupported) speechSynthesis.cancel(); muteUntil = performance.now() + 300; }
+
+/** iOS Safari hanya mengizinkan TTS setelah dipanggil sekali di dalam aksi pengguna (klik). */
+export function primeSpeech() {
+  if (!ttsSupported) return;
+  try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch { /* */ }
+}
 export const voiceName = () => voice?.name ?? (ttsSupported ? 'bawaan sistem' : 'tidak tersedia');

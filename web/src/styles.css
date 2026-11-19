@@ -120,14 +120,17 @@ meter { width: 100%; height: 8px; }
 /* ---------- kerangka halaman ---------- */
 .app { min-height: 100vh; display: flex; flex-direction: column; }
 .app > main { flex: 1; }
-.topbar { background: var(--sun); }
+.topbar { background: var(--ink); position: sticky; top: 0; z-index: 20; }
 .topbar-inner { max-width: calc(1200px + 2 * var(--gutter)); margin: 0 auto; padding: 12px var(--gutter); display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-.wordmark { font-family: var(--font-head); font-weight: 800; font-size: 1.6rem; color: var(--ink); text-decoration: none; letter-spacing: -0.01em; }
-.wordmark:hover { color: var(--ink); }
+.wordmark { font-family: var(--font-head); font-weight: 800; font-size: 1.6rem; color: #fff; text-decoration: none; letter-spacing: -0.01em; }
+.wordmark:hover { color: var(--sun); }
+.topbar .wordmark:focus-visible, .topbar nav a:focus-visible, .topbar nav button:focus-visible { outline-color: var(--sun); }
 .topbar nav { display: flex; gap: 2px; align-items: center; flex-wrap: wrap; }
-.topbar nav a, .topbar nav .linklike { color: var(--ink); text-decoration: none; padding: 8px 14px; border-radius: 999px; font-weight: 700; font-size: 0.95rem; }
-.topbar nav a:hover, .topbar nav .linklike:hover { color: var(--ink); background: rgba(27, 31, 59, 0.08); }
-.topbar nav a.active { color: #fff; background: var(--ink); }
+.topbar nav a, .topbar nav .linklike { color: #e9eaf6; text-decoration: none; padding: 8px 14px; border-radius: 999px; font-weight: 700; font-size: 0.95rem; }
+.topbar nav a:hover, .topbar nav .linklike:hover { color: #fff; background: rgba(255, 255, 255, 0.1); }
+.topbar nav a.active { color: var(--sun); background: rgba(255, 255, 255, 0.1); }
+.topbar nav a.nav-cta { background: var(--sun); color: var(--ink); margin-left: 6px; }
+.topbar nav a.nav-cta:hover { background: #ffe07a; color: var(--ink); }
 .footer-unused { border-top: 1px solid var(--line); color: var(--ink-2); font-size: 0.88rem; padding: 20px var(--gutter); display: flex; justify-content: space-between; gap: 8px 24px; flex-wrap: wrap; max-width: 1200px; margin: 0 auto; width: 100%; }
 .page { max-width: calc(1200px + 2 * var(--gutter)); margin: 0 auto; padding: 32px var(--gutter) 64px; width: 100%; }
 .page.narrow { max-width: 480px; padding-top: 56px; }
@@ -135,7 +138,7 @@ meter { width: 100%; height: 8px; }
 
 /* ---------- beranda ---------- */
 .home { display: flex; flex-direction: column; }
-.hero { background: var(--sun); padding: 24px var(--gutter) 72px; }
+.hero { background: var(--sun); padding: 56px var(--gutter) 72px; }
 .hero-inner { max-width: 1200px; margin: 0 auto; display: grid; grid-template-columns: 1.05fr 1fr; gap: clamp(32px, 5vw, 72px); align-items: center; }
 .hero h1 { font-size: clamp(2.4rem, 5.6vw, 4.4rem); line-height: 1.02; letter-spacing: -0.03em; margin-bottom: 24px; }
 .hl { background: var(--ink); color: var(--sun); padding: 0 0.18em; border-radius: 0.18em; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
@@ -387,6 +390,7 @@ meter { width: 100%; height: 8px; }
   .tile-cap, .tile-badge { font-size: 0.85rem; }
   .tile-name { font-size: 0.75rem; }
   .topbar-inner { padding-top: 10px; padding-bottom: 10px; }
+  .wordmark { font-size: 1.35rem; }
   .topbar nav a, .topbar nav .linklike { padding: 6px 8px; font-size: 0.9rem; }
   .chip.letter { width: 44px; }
   .inline { flex-direction: column; }

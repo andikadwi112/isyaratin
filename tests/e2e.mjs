@@ -41,6 +41,18 @@ await dengar.getByText('Terima kasih').first().waitFor({ timeout: 5000 });
 await tuli.waitForTimeout(4500);
 console.log('tuli path:', await tuli.locator('.pill.subtle').first().innerText());
 console.log('dengar path:', await dengar.locator('.pill.subtle').first().innerText());
+// bug kritis lama: pembuat ruang (impolite) me-refresh halaman -> dulu keduanya jadi "polite" dan macet
+await tuli.reload();
+await tuli.getByRole('button', { name: /Masuk ke ruang/ }).click();
+const t1 = Date.now();
+await Promise.all([tuli.getByText('Terhubung').first().waitFor({ timeout: 20000 }), dengar.getByText('Terhubung').first().waitFor({ timeout: 20000 })]);
+console.log('reconnect after refresh in', Date.now() - t1, 'ms');
+await dengar.reload();
+await dengar.getByRole('button', { name: /Masuk ke ruang/ }).click();
+const t2 = Date.now();
+await Promise.all([tuli.getByText('Terhubung').first().waitFor({ timeout: 20000 }), dengar.getByText('Terhubung').first().waitFor({ timeout: 20000 })]);
+console.log('reconnect after joiner refresh in', Date.now() - t2, 'ms');
+await tuli.waitForTimeout(2500);
 const vids = await tuli.evaluate(() => [...document.querySelectorAll('video')].map((v) => `${v.className}:${v.videoWidth}x${v.videoHeight}`));
 console.log('tuli videos', vids);
 await tuli.screenshot({ path: `${out}/3-call-tuli.png` });
@@ -59,7 +71,7 @@ if (process.env.ADMIN_PASSWORD) {
     await p3.getByRole('tab', { name: tab }).click(); await p3.waitForTimeout(800); await p3.screenshot({ path: `${out}/${f}.png`, fullPage: true });
   }
   await p3.getByRole('tab', { name: 'Ringkasan' }).click(); await p3.waitForTimeout(800); await p3.screenshot({ path: `${out}/8-admin.png`, fullPage: true });
-  await p3.goto(BASE + '/rekam'); await p3.waitForTimeout(3000); await p3.screenshot({ path: `${out}/12-studio.png` });
+
 }
 console.log('errors:', errors.length ? errors : 'none');
 await browser.close();

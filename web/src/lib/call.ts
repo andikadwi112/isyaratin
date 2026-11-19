@@ -20,6 +20,17 @@ interface Handlers {
 
 const VIDEO_MAX_BITRATE = 1_800_000;
 
+/** ID tetap per tab & ruang: server mengenali tab yang tersambung ulang (bukan orang ketiga). */
+function clientIdFor(room: string) {
+  const key = `isy.client.${room}`;
+  const gen = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
+  try {
+    let id = sessionStorage.getItem(key);
+    if (!id) { id = gen(); sessionStorage.setItem(key, id); }
+    return id;
+  } catch { return gen(); }
+}
+
 export class CallSession {
   private ws: WebSocket | null = null;
   private pc: RTCPeerConnection | null = null;
@@ -28,11 +39,14 @@ export class CallSession {
   private makingOffer = false;
   private ignoreOffer = false;
   private closed = false;
+  private everJoined = false;
   private wsRetry = 0;
   private statsTimer = 0;
   private disconnectTimer = 0;
   private prevBytes = { out: 0, in: 0, t: 0 };
   private pendingCandidates: RTCIceCandidateInit[] = [];
+  private readonly clientId: string;
+  private readonly forceRelay = new URLSearchParams(location.search).has('relay');
   peer: PeerInfo | null = null;
   status: CallStatus = 'connecting';
 
@@ -41,37 +55,34 @@ export class CallSession {
     private me: { name: string; role: Role },
     private local: MediaStream,
     private h: Handlers,
-  ) {}
-
-  async start() {
-    await this.refreshIce();
-    this.connectWs();
+  ) {
+    this.clientId = clientIdFor(room);
   }
 
-  private async refreshIce() {
-    try {
-      const r = await fetch('/api/turn');
-      this.ice = (await r.json()).iceServers;
-    } catch {
-      this.ice = [{ urls: 'stun:stun.l.google.com:19302' }];
-    }
-  }
+  start() { this.connectWs(); }
 
   private setStatus(s: CallStatus) { this.status = s; this.h.status(s); }
 
   private connectWs() {
+    if (this.closed) return;
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(`${proto}://${location.host}/ws`);
     this.ws = ws;
     ws.onopen = () => {
       this.wsRetry = 0;
-      ws.send(JSON.stringify({ type: 'join', room: this.room, ...this.me }));
+      const alive = !!this.pc && ['connected', 'connecting', 'disconnected'].includes(this.pc.connectionState);
+      ws.send(JSON.stringify({ type: 'join', room: this.room, clientId: this.clientId, resume: alive, ...this.me }));
     };
-    ws.onmessage = (e) => this.onWs(JSON.parse(e.data));
+    ws.onmessage = (e) => {
+      let msg: any;
+      try { msg = JSON.parse(e.data); } catch { return; }
+      this.onWs(msg).catch((err) => console.warn('signal', err));
+    };
     ws.onclose = () => {
-      if (this.closed) return;
-      if (this.status !== 'full') this.setStatus('reconnecting');
-      setTimeout(() => !this.closed && this.connectWs(), Math.min(8000, 500 * 2 ** this.wsRetry++));
+      if (this.closed || ws !== this.ws) return;
+      // media P2P bisa tetap jalan walau signaling putus; status hanya berubah jika belum tersambung
+      if (this.status !== 'connected') this.setStatus('reconnecting');
+      setTimeout(() => this.connectWs(), Math.min(8000, 500 * 2 ** this.wsRetry++));
     };
   }
 
@@ -82,15 +93,30 @@ export class CallSession {
   private async onWs(msg: any) {
     switch (msg.type) {
       case 'joined':
-        this.polite = msg.polite;
-        if (msg.peers.length) {
+        this.everJoined = true;
+        this.polite = !!msg.polite;
+        if (Array.isArray(msg.iceServers)) this.ice = msg.iceServers;
+        if (msg.resumed && this.pc) {
+          // signaling tersambung lagi; koneksi media dipertahankan
+          if (msg.peers[0]) this.setPeer(msg.peers[0]);
+          if (this.pc.connectionState !== 'connected') this.pc.restartIce();
+          else this.setStatus('connected');
+        } else if (msg.peers.length) {
           this.setPeer(msg.peers[0]);
           this.createPc();
-        } else this.setStatus('waiting');
+        } else {
+          this.closePc();
+          this.setPeer(null);
+          this.setStatus('waiting');
+        }
         break;
       case 'peer-joined':
+        this.polite = false; // yang sudah ada di ruang selalu pihak "impolite"
         this.setPeer(msg.peer);
         this.createPc();
+        break;
+      case 'peer-resumed':
+        this.setPeer(msg.peer);
         break;
       case 'peer-left':
         this.closePc();
@@ -98,33 +124,44 @@ export class CallSession {
         this.setStatus('waiting');
         break;
       case 'room-full':
-        this.setStatus('full');
-        this.closed = true;
-        this.ws?.close();
+        if (this.everJoined) {
+          this.ws?.close(); // kemungkinan soket lama kita belum dibersihkan: onclose akan mencoba lagi
+        } else {
+          this.setStatus('full');
+          this.closed = true;
+          this.ws?.close();
+        }
+        break;
+      case 'ice':
+        if (Array.isArray(msg.iceServers)) this.ice = msg.iceServers;
         break;
       case 'signal':
         await this.onSignal(msg);
         break;
       case 'caption':
-        this.h.caption({ id: msg.id, text: msg.text, final: msg.final, source: msg.source, from: msg.from, at: Date.now() });
+        if (typeof msg.text !== 'string') return;
+        this.h.caption({ id: String(msg.id), text: msg.text.slice(0, 2000), final: !!msg.final, source: msg.source, from: msg.from, at: Date.now() });
         break;
       case 'state':
-        this.h.peerState(msg.state);
+        if (msg.state && typeof msg.state === 'object') this.h.peerState(msg.state);
         break;
     }
   }
 
   private setPeer(p: PeerInfo | null) { this.peer = p; this.h.peer(p); }
 
+  private pcConfig(): RTCConfiguration {
+    return {
+      iceServers: this.ice, bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require', iceCandidatePoolSize: 2,
+      // ?relay=1 di URL → paksa lewat TURN (untuk menguji/demo jaringan yang ketat)
+      iceTransportPolicy: this.forceRelay ? 'relay' : 'all',
+    };
+  }
+
   private createPc() {
     this.closePc();
     this.setStatus('calling');
-    // ?relay=1 di URL → paksa lewat TURN (untuk menguji/demo jaringan yang ketat)
-    const forceRelay = new URLSearchParams(location.search).has('relay');
-    const pc = new RTCPeerConnection({
-      iceServers: this.ice, bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require', iceCandidatePoolSize: 2,
-      iceTransportPolicy: forceRelay ? 'relay' : 'all',
-    });
+    const pc = new RTCPeerConnection(this.pcConfig());
     this.pc = pc;
     for (const track of this.local.getTracks()) {
       if (track.kind === 'video') (track as any).contentHint = 'motion'; // isyarat = gerakan → utamakan kehalusan gerak
@@ -134,7 +171,7 @@ export class CallSession {
 
     const remote = new MediaStream();
     pc.ontrack = (e) => {
-      remote.addTrack(e.track);
+      if (!remote.getTracks().includes(e.track)) remote.addTrack(e.track);
       e.track.onunmute = () => this.h.remoteStream(remote);
       this.h.remoteStream(remote);
     };
@@ -147,6 +184,7 @@ export class CallSession {
       } catch (e) { console.warn(e); } finally { this.makingOffer = false; }
     };
     pc.onconnectionstatechange = () => {
+      if (pc !== this.pc) return;
       const s = pc.connectionState;
       if (s === 'connected') {
         clearTimeout(this.disconnectTimer);
@@ -156,10 +194,15 @@ export class CallSession {
       } else if (s === 'disconnected') {
         this.setStatus('reconnecting');
         clearTimeout(this.disconnectTimer);
-        this.disconnectTimer = window.setTimeout(() => pc.connectionState !== 'connected' && pc.restartIce(), 3000);
+        this.disconnectTimer = window.setTimeout(() => pc === this.pc && pc.connectionState !== 'connected' && pc.restartIce(), 3000);
       } else if (s === 'failed') {
         this.setStatus('reconnecting');
-        this.refreshIce().then(() => { pc.setConfiguration({ iceServers: this.ice }); pc.restartIce(); });
+        this.sendWs({ type: 'ice' }); // minta kredensial TURN baru
+        window.setTimeout(() => {
+          if (pc !== this.pc) return;
+          try { pc.setConfiguration({ ...pc.getConfiguration(), iceServers: this.ice }); } catch (e) { console.warn('setConfiguration', e); }
+          pc.restartIce();
+        }, 300);
       }
     };
   }
@@ -184,7 +227,7 @@ export class CallSession {
     for (const s of pc.getSenders()) {
       if (!s.track) continue;
       const p = s.getParameters();
-      if (!p.encodings?.length) p.encodings = [{}];
+      if (!p.encodings?.length) continue;
       if (s.track.kind === 'video') {
         p.encodings[0].maxBitrate = VIDEO_MAX_BITRATE;
         p.encodings[0].maxFramerate = 30;
@@ -223,8 +266,9 @@ export class CallSession {
     clearInterval(this.statsTimer);
     this.statsTimer = window.setInterval(async () => {
       const pc = this.pc;
-      if (!pc) return;
-      const report = await pc.getStats();
+      if (!pc || pc.connectionState === 'closed') return;
+      let report: RTCStatsReport;
+      try { report = await pc.getStats(); } catch { return; }
       const st: NetStats = { type: '?' };
       let out = 0, inn = 0;
       const byId = new Map<string, any>();
@@ -252,7 +296,7 @@ export class CallSession {
         st.inKbps = Math.round(((inn - this.prevBytes.in) * 8) / dt / 1000);
       }
       this.prevBytes = { out, in: inn, t: now };
-      this.h.stats(st);
+      if (pc === this.pc) this.h.stats(st);
     }, 2000);
   }
 
@@ -261,6 +305,8 @@ export class CallSession {
     clearTimeout(this.disconnectTimer);
     this.pendingCandidates = [];
     this.prevBytes = { out: 0, in: 0, t: 0 };
+    this.makingOffer = false;
+    this.ignoreOffer = false;
     if (this.pc) {
       this.pc.ontrack = this.pc.onicecandidate = this.pc.onnegotiationneeded = this.pc.onconnectionstatechange = null;
       this.pc.close();
@@ -279,6 +325,7 @@ export class CallSession {
   }
 
   close() {
+    if (this.closed) return;
     this.closed = true;
     this.sendWs({ type: 'leave' });
     this.closePc();

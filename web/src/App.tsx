@@ -12,7 +12,7 @@ const Admin = lazy(() => import('./pages/Admin').then((m) => ({ default: m.Admin
 export function App() {
   const path = usePath();
   const me = useMe();
-  const room = path.match(/^\/r\/([a-z0-9-]{3,32})\/?$/i);
+  const room = path.match(/^\/r\/([a-z0-9]{3}-[a-z0-9]{3}-[a-z0-9]{3})\/?$/i);
   let page;
   if (room) page = <Room code={room[1].toLowerCase()} />;
   else if (path.startsWith('/rekam')) page = <Recorder />;
@@ -21,8 +21,8 @@ export function App() {
   else if (path.startsWith('/admin')) page = <Admin />;
   else page = <Home />;
 
-  const nav = (href: string, label: string) => (
-    <Link href={href} className={path.startsWith(href) ? 'active' : ''} aria-current={path.startsWith(href) ? 'page' : undefined}>{label}</Link>
+  const nav = (href: string, label: string, extra = '') => (
+    <Link href={href} className={`${path.startsWith(href) ? 'active' : ''} ${extra}`.trim()} aria-current={path.startsWith(href) ? 'page' : undefined}>{label}</Link>
   );
 
   return (
@@ -36,9 +36,9 @@ export function App() {
               {me && nav('/rekam', 'Studio rekam')}
               {me?.role === 'admin' && nav('/admin', 'Admin')}
               {me ? (
-                <button className="linklike" onClick={async () => { await api.logout(); setMe(null); navigate('/'); }}>Keluar ({me.name})</button>
+                <button className="linklike" onClick={async () => { try { await api.logout(); } catch { /* tetap keluar di sisi klien */ } setMe(null); navigate('/'); }}>Keluar ({me.name})</button>
               ) : (
-                nav('/masuk', 'Masuk tim')
+                nav('/masuk', 'Masuk tim', 'nav-cta')
               )}
             </nav>
           </div>

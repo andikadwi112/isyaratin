@@ -30,6 +30,7 @@ function Studio({ name }: { name: string }) {
   const overlay = useRef<HandCanvasHandle>(null);
   const buf = useRef<Frame[] | null>(null);
   const recStart = useRef(0);
+  const handsRef = useRef(false);
   const [ready, setReady] = useState(false);
   const [camErr, setCamErr] = useState('');
   const [hands, setHands] = useState(false);
@@ -55,11 +56,15 @@ function Studio({ name }: { name: string }) {
   tabRef.current = tab;
 
   const refresh = useCallback(async () => {
-    const r = await api.signs();
-    setSigns(r.signs);
-    const s = await loadSamples();
-    recognizer.load(s);
+    try {
+      const r = await api.signs();
+      setSigns(r.signs);
+      recognizer.load(await loadSamples());
+    } catch (e: any) { setMsg(`Gagal memuat daftar isyarat: ${e.message}`); }
   }, [recognizer]);
+  // batalkan rekaman beruntun saat halaman ditinggalkan / tombol Berhenti ditekan
+  const abort = useRef(false);
+  useEffect(() => () => { abort.current = true; buf.current = null; }, []);
   useEffect(() => { refresh(); }, [refresh]);
 
   useEffect(() => {
@@ -74,7 +79,8 @@ function Studio({ name }: { name: string }) {
       video.current!.srcObject = stream;
       tracker = new HandTracker(video.current!, (f) => {
         overlay.current?.draw(f, { mirror: true, fit: 'cover' });
-        setHands(!!(f.l || f.r));
+        const h = !!(f.l || f.r);
+        if (h !== handsRef.current) { handsRef.current = h; setHands(h); }
         if (buf.current) buf.current.push({ l: f.l, r: f.r, t: Math.round(f.t! - recStart.current) });
         if (tabRef.current === 'uji' && recognizer.ready) {
           const ev = recognizer.push(f, f.t!);
@@ -84,7 +90,7 @@ function Studio({ name }: { name: string }) {
       await tracker.start();
       setReady(true);
     })();
-    const iv = window.setInterval(() => setLive({ ...recognizer.live }), 150);
+    const iv = window.setInterval(() => { if (tabRef.current === 'uji') setLive({ ...recognizer.live }); }, 150);
     return () => { cancelled = true; tracker?.stop(); stream?.getTracks().forEach((t) => t.stop()); clearInterval(iv); };
   }, [recognizer]);
 
@@ -98,12 +104,14 @@ function Studio({ name }: { name: string }) {
 
   const recordOnce = async (): Promise<Frame[] | null> => {
     setPhase('countdown');
-    for (let i = 3; i > 0; i--) { setCount(i); await sleep(700); }
+    for (let i = 3; i > 0; i--) { if (abort.current) return null; setCount(i); await sleep(700); }
     setCount(0);
+    if (abort.current) return null;
     setPhase('recording');
     recStart.current = performance.now();
     buf.current = [];
     await sleep(kind === 'static' ? 1200 : duration);
+    if (!buf.current) return null; // dibatalkan
     const frames = trimFrames(buf.current);
     buf.current = null;
     const withHands = frames.filter((f) => f.l || f.r).length;
@@ -123,6 +131,7 @@ function Studio({ name }: { name: string }) {
   const start = async () => {
     if (!label.trim()) { setMsg('Isi label isyarat dulu'); return; }
     setMsg(''); setTake(null);
+    abort.current = false;
     if (batch === 1) {
       const fr = await recordOnce();
       if (fr) { setTake(fr); setPhase('review'); } else setPhase('idle');
@@ -130,6 +139,7 @@ function Studio({ name }: { name: string }) {
     }
     let saved = 0;
     for (let i = batch; i > 0; i--) {
+      if (abort.current) break;
       setLeft(i);
       const fr = await recordOnce();
       if (fr && (await save(fr))) { saved++; setTake(fr); }
@@ -137,13 +147,14 @@ function Studio({ name }: { name: string }) {
     }
     setLeft(0);
     setPhase('idle');
-    setMsg(`${saved} dari ${batch} contoh "${label}" tersimpan.`);
+    setMsg(abort.current ? `Dihentikan. ${saved} contoh "${label}" tersimpan.` : `${saved} dari ${batch} contoh "${label}" tersimpan.`);
     refresh();
   };
 
   const confirmTake = async () => {
-    if (take && (await save(take))) { setMsg(`Contoh "${label}" tersimpan ✓`); refresh(); }
-    setTake(null); setPhase('idle');
+    if (!take) return;
+    if (await save(take)) { setMsg(`Contoh "${label}" tersimpan.`); setTake(null); setPhase('idle'); refresh(); }
+    else setPhase('review'); // gagal simpan: rekaman tidak dibuang, bisa dicoba lagi
   };
 
   const counts = useMemo(() => {
@@ -230,7 +241,8 @@ function Studio({ name }: { name: string }) {
                 <Icon name="record" size={18} /> {busy ? (phase === 'saving' ? 'Menyimpan…' : 'Sedang merekam…') : `Rekam “${label || '…'}”`}
               </button>
             )}
-            {msg && <p className="small note">{msg}</p>}
+            {left > 0 && <button className="btn danger" onClick={() => { abort.current = true; }}>Berhenti merekam</button>}
+            {msg && <p className="small note" role="status">{msg}</p>}
             <p className="muted small">
               Rekam 5 sampai 10 contoh untuk tiap isyarat. Geser sedikit posisi dan jarak tanganmu di setiap contoh, dan ajak
               anggota tim lain ikut merekam supaya pengenalan cocok untuk banyak gaya tangan.
@@ -293,8 +305,8 @@ function Studio({ name }: { name: string }) {
       </aside>
 
       {inspect && (
-        <div className="modal" onClick={() => setInspect(null)}>
-          <div className="box modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal" onClick={() => setInspect(null)} onKeyDown={(e) => e.key === 'Escape' && setInspect(null)}>
+          <div className="box modal-card" role="dialog" aria-modal="true" aria-label={`Contoh ${inspect.label}`} onClick={(e) => e.stopPropagation()}>
             <h3>“{inspect.label}” · {inspect.samples.length} contoh</h3>
             <div className="sample-grid">
               {inspect.samples.map((s) => (
@@ -302,9 +314,11 @@ function Studio({ name }: { name: string }) {
                   <LoopPreview frames={s.frames} className="sample-canvas" />
                   <small>#{s.id} {s.recorder ?? ''}</small>
                   <button className="icon-btn danger" title="Hapus contoh" onClick={async () => {
-                    await api.deleteSample(s.id);
-                    setInspect({ ...inspect, samples: inspect.samples.filter((x) => x.id !== s.id) });
-                    refresh();
+                    try {
+                      await api.deleteSample(s.id);
+                      setInspect((cur) => cur && { ...cur, samples: cur.samples.filter((x) => x.id !== s.id) });
+                      refresh();
+                    } catch (e: any) { alert(e.message); }
                   }}><Icon name="trash" size={14} /></button>
                 </div>
               ))}

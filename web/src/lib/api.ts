@@ -23,7 +23,7 @@ export const api = {
 
   login: (username: string, password: string) => fetch('/api/auth/login', json('POST', { username, password })).then((r) => j<{ user: User }>(r)),
   logout: () => fetch('/api/auth/logout', { method: 'POST' }).then((r) => j(r)),
-  me: () => fetch('/api/auth/me').then((r) => (r.ok ? r.json().then((b) => b.user as User) : null)),
+  me: () => fetch('/api/auth/me').then((r) => (r.ok ? r.json().then((b) => (b.user ?? null) as User | null) : null)),
   changePassword: (current: string, next: string) => fetch('/api/auth/password', json('POST', { current, next })).then((r) => j(r)),
 
   admin: {

@@ -10,6 +10,8 @@ export type Hand = number[] | null;
 export interface Frame { l: Hand; r: Hand; t?: number }
 
 let loader: Promise<HandLandmarker> | null = null;
+// MediaPipe mewajibkan timestamp naik terus untuk SATU instance landmarker yang dipakai bersama
+let lastTs = -1;
 
 export function loadHandLandmarker(): Promise<HandLandmarker> {
   if (!loader) {
@@ -52,7 +54,7 @@ export const hasHands = (f: Frame) => !!(f.l || f.r);
  */
 export class HandTracker {
   private running = false;
-  private lastTs = -1;
+  private stopped = false;
   private lastRun = 0;
   private handle = 0;
   fps = 0;
@@ -67,6 +69,7 @@ export class HandTracker {
 
   async start() {
     const lm = await loadHandLandmarker();
+    if (this.stopped) return; // dihentikan saat model masih dimuat
     this.running = true;
     const v = this.video as HTMLVideoElement & { requestVideoFrameCallback?: (cb: () => void) => number };
     const tick = () => {
@@ -74,8 +77,8 @@ export class HandTracker {
       const now = performance.now();
       if (v.readyState >= 2 && v.videoWidth > 0 && now - this.lastRun >= 1000 / this.maxFps - 2) {
         this.lastRun = now;
-        const ts = Math.max(now, this.lastTs + 1);
-        this.lastTs = ts;
+        const ts = Math.max(now, lastTs + 1);
+        lastTs = ts;
         try {
           const f = resultToFrame(lm.detectForVideo(v, ts), v.videoWidth / v.videoHeight);
           f.t = now;
@@ -90,6 +93,7 @@ export class HandTracker {
   }
 
   stop() {
+    this.stopped = true;
     this.running = false;
     const v = this.video as HTMLVideoElement & { cancelVideoFrameCallback?: (h: number) => void };
     if (v.cancelVideoFrameCallback) v.cancelVideoFrameCallback(this.handle); else cancelAnimationFrame(this.handle);

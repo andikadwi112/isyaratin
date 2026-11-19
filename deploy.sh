@@ -1,14 +1,35 @@
 #!/bin/bash
-# Deploy di server: build frontend, pra-kompres aset, publikasikan, restart API.
+# Deploy di server: build frontend, pra-kompres aset, publikasikan, pasang config Nginx, restart API.
 set -euo pipefail
-cd /opt/rwsys/server && npm install --omit=dev --no-audit --no-fund --silent
-cd /opt/rwsys/web && npm install --no-audit --no-fund --silent && npm run build --silent
-# gzip_static: Nginx langsung kirim .gz tanpa kompres ulang tiap request
-find dist -type f \( -name '*.js' -o -name '*.css' -o -name '*.html' -o -name '*.svg' -o -name '*.wasm' -o -name '*.json' \) -size +1k -exec gzip -kf -9 {} \;
+cd /opt/rwsys
+
+# 1) dependensi persis sesuai lockfile
+(cd server && npm ci --omit=dev --no-audit --no-fund --silent)
+(cd web && npm ci --no-audit --no-fund --silent && npm run build --silent)
+
+# 2) gzip_static: Nginx kirim .gz yang sudah jadi, tanpa kompres ulang tiap request
+find web/dist -type f \( -name '*.js' -o -name '*.css' -o -name '*.html' -o -name '*.svg' -o -name '*.wasm' -o -name '*.json' \) -size +1k -exec gzip -kf -9 {} \;
+
+# 3) publikasikan: file non-aset disinkron penuh (hapus sisa .gz basi);
+#    aset ber-hash lama disimpan 2 hari agar tab yang masih terbuka tidak rusak
 mkdir -p /var/www/rwsys
-rsync -a --delay-updates dist/ /var/www/rwsys/
-# hapus aset build lama (>1 hari) agar tab yang masih terbuka tidak langsung rusak
-find /var/www/rwsys/assets -type f -mtime +1 -delete 2>/dev/null || true
+rsync -a --delete --exclude 'assets/' web/dist/ /var/www/rwsys/
+rsync -a web/dist/assets/ /var/www/rwsys/assets/
+find /var/www/rwsys/assets -type f -mtime +2 -delete 2>/dev/null || true
+
+# 4) config Nginx dari repo
+install -m 644 ops/nginx-rwsys.conf /etc/nginx/sites-available/rwsys.my.id
+install -m 644 ops/nginx-tuning.conf /etc/nginx/conf.d/00-rwsys-tuning.conf
+install -m 644 ops/nginx-security.conf /etc/nginx/snippets/rwsys-sec.conf
+install -m 644 ops/nginx-proxy.conf /etc/nginx/snippets/rwsys-proxy.conf
+nginx -t -q
+
+# 5) restart API (panggilan aktif akan tersambung ulang otomatis) & cek kesehatan
 systemctl restart rwsys
-systemctl reload nginx   # kosongkan open_file_cache agar index.html baru langsung tersaji
+for i in $(seq 1 20); do
+  curl -fs -o /dev/null http://127.0.0.1:8080/api/health && break
+  sleep 0.5
+  [ "$i" = 20 ] && { echo "API tidak sehat setelah restart"; journalctl -u rwsys -n 30 --no-pager; exit 1; }
+done
+systemctl reload nginx   # juga mengosongkan open_file_cache agar index.html baru langsung tersaji
 echo "deploy OK"

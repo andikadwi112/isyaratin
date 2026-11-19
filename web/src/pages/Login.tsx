@@ -21,7 +21,7 @@ export function Login() {
           try {
             const { user } = await api.login(username, password);
             setMe(user);
-            navigate(next.startsWith('/') ? next : '/rekam', true);
+            navigate(/^\/(?!\/)/.test(next) ? next : '/rekam', true);
           } catch (e: any) { setErr(e.message); setBusy(false); }
         }}
       >

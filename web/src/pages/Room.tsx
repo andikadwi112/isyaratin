@@ -8,7 +8,7 @@ import { SignPlayer, type SignPlayerHandle } from '../components/SignPlayer';
 import { HandTracker, hasHands, loadHandLandmarker } from '../lib/hands';
 import { Recognizer, SignComposer, type RecognizerLive, type Sample } from '../lib/recognizer';
 import { loadSamples } from '../lib/api';
-import { SpeechToText, speak, stopSpeaking, sttSupported, ttsSupported, voiceName, type SttState } from '../lib/speech';
+import { SpeechToText, primeSpeech, speak, stopSpeaking, sttSupported, ttsSupported, voiceName, type SttState } from '../lib/speech';
 import { navigate, Link } from '../router';
 
 interface Line { id: string; who: 'me' | 'peer'; text: string; final: boolean; source: Caption['source']; at: number }
@@ -26,7 +26,7 @@ export function Room({ code }: { code: string }) {
         <div className="box lobby-card">
           <h1>Masuk ke ruang <code>{code}</code></h1>
           <p className="muted">Browser akan meminta izin kamera dan mikrofon. Pilih "Izinkan" agar lawan bicara bisa melihat dan mendengarmu.</p>
-          <ProfileForm submitLabel="Masuk ke ruang" onSubmit={(p) => { setProfile(p); setJoined(true); }} />
+          <ProfileForm submitLabel="Masuk ke ruang" onSubmit={(p) => { primeSpeech(); setProfile(p); setJoined(true); }} />
         </div>
       </main>
     );
@@ -69,7 +69,6 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
   const [modelState, setModelState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [live, setLive] = useState<RecognizerLive | null>(null);
   const [draft, setDraft] = useState('');
-  const [fps, setFps] = useState(0);
   const [sens, setSens] = useState(1);
   const recognizer = useMemo(() => new Recognizer(), []);
 
@@ -186,8 +185,18 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
       composer.tick(hasHands(f), f.t!);
     }, 30);
     tracker.start().catch(() => setModelState('error'));
-    const iv = window.setInterval(() => { setLive({ ...recognizer.live }); setFps(tracker.fps); }, 120);
-    return () => { tracker.stop(); clearInterval(iv); overlay.current?.draw(null); setLive(null); };
+    // perbarui UI hanya jika ringkasan status berubah (hindari render ulang seluruh halaman 8x/detik)
+    let lastKey = '';
+    const iv = window.setInterval(() => {
+      const l = recognizer.live;
+      const key = [l.hands, l.moving, l.staticBest?.label, l.staticBest && Math.round(l.staticBest.dist * 40),
+        l.dynBest?.label, l.dynBest && Math.round(l.dynBest.cost * 40), Math.round(l.holdProgress * 10)].join('|');
+      if (key !== lastKey) { lastKey = key; setLive({ ...l }); }
+    }, 120);
+    return () => {
+      tracker.stop(); clearInterval(iv); overlay.current?.draw(null); setLive(null);
+      composer.clear(); // hapus teks sementara di layar lawan bicara
+    };
   }, [isTuli, signing, streamReady, cam, recognizer, composer]);
 
   // ---- Dengar: suara → teks ----
@@ -203,7 +212,10 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
       (s, detail) => { setSttState(s); if (detail) toast(detail); },
     );
     stt.start();
-    return () => stt.stop();
+    return () => {
+      stt.stop();
+      callRef.current?.sendCaption({ id, text: '', final: false, source: 'speech' }); // hapus teks sementara di layar lawan
+    };
   }, [isTuli, listening, mic, toast, upsert]);
 
   // ---- aksi ----
@@ -271,9 +283,9 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
             {peerState.signing && <span className="mini">isyarat diterjemahkan</span>}
           </div>
         )}
-        {overlayCap?.text && (
-          <div className={`caption ${overlayCap.final ? 'final' : ''}`} aria-live="polite">{overlayCap.text}</div>
-        )}
+        <div className="caption-live" aria-live="polite" aria-atomic="true">
+          {overlayCap?.text && <div className={`caption ${overlayCap.final ? 'final' : ''}`}>{overlayCap.text}</div>}
+        </div>
 
         <div className={`local ${cam ? '' : 'cam-off'}`}>
           <video ref={localV} autoPlay playsInline muted />
@@ -385,7 +397,7 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
 
         <div className="psec transcript">
           <h2 className="ph">Percakapan</h2>
-          <div className="lines" ref={linesBox}>
+          <div className="lines" ref={linesBox} role="log" aria-live="polite" aria-label="Riwayat percakapan">
             {lines.length === 0 && <p className="muted small">Belum ada percakapan.</p>}
             {lines.map((l) => (
               <div key={l.who + l.id} className={`line ${l.who} ${l.final ? '' : 'interim'}`}>
@@ -407,7 +419,7 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
         </div>
       </aside>
 
-      {notice && <div className="toast" role="status">{notice}</div>}
+      <div className="toast-live" role="status" aria-live="polite">{notice && <div className="toast">{notice}</div>}</div>
     </div>
   );
 }

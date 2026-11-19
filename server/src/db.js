@@ -55,6 +55,7 @@ export function openDb(file) {
                       GROUP_CONCAT(DISTINCT recorder) AS recorders
                       FROM samples GROUP BY label, kind ORDER BY label`),
     all: db.prepare(`SELECT id, label, kind, frames, recorder, created_at FROM samples ORDER BY label, id`),
+    meta: db.prepare(`SELECT id, label, recorder FROM samples WHERE id = ?`),
     byLabel: db.prepare(`SELECT id, label, kind, frames, recorder, created_at FROM samples WHERE label = ? ORDER BY id`),
     insert: db.prepare(`INSERT INTO samples (label, kind, frames, n_frames, recorder, created_at) VALUES (?, ?, ?, ?, ?, ?)`),
     del: db.prepare(`DELETE FROM samples WHERE id = ?`),
@@ -97,6 +98,13 @@ export function openDb(file) {
     version,
     listSigns: () => q.list.all().map((r) => ({ ...r, recorders: r.recorders ? r.recorders.split(',') : [] })),
     allSamples: () => q.all.all().map(mapRow),
+    /** JSON array semua contoh, dirangkai langsung dari teks frames tersimpan (tanpa parse ulang). */
+    allSamplesJson() {
+      const parts = q.all.all().map((r) =>
+        `{"id":${r.id},"label":${JSON.stringify(r.label)},"kind":"${r.kind}","recorder":${JSON.stringify(r.recorder)},"created_at":${r.created_at},"frames":${r.frames}}`);
+      return `[${parts.join(',')}]`;
+    },
+    sampleMeta: (id) => q.meta.get(id),
     samplesFor: (label) => q.byLabel.all(label).map(mapRow),
     addSample({ label, kind, frames, recorder }) {
       const info = q.insert.run(label, kind, JSON.stringify(frames), frames.length, recorder ?? null, Date.now());
@@ -111,10 +119,10 @@ export function openDb(file) {
       } catch (e) { db.exec('ROLLBACK'); throw e; }
       bump();
     },
-    deleteSample(id) { const r = q.del.run(id); bump(); return r.changes > 0; },
-    deleteLabel(label) { const r = q.delLabel.run(label); bump(); return Number(r.changes); },
-    renameLabel(from, to) { const r = q.rename.run(to, from); bump(); return Number(r.changes); },
-    setKind(label, kind) { const r = q.setKind.run(kind, label); bump(); return Number(r.changes); },
+    deleteSample(id) { const r = q.del.run(id); if (r.changes) bump(); return r.changes > 0; },
+    deleteLabel(label) { const r = q.delLabel.run(label); if (r.changes) bump(); return Number(r.changes); },
+    renameLabel(from, to) { const r = q.rename.run(to, from); if (r.changes) bump(); return Number(r.changes); },
+    setKind(label, kind) { const r = q.setKind.run(kind, label); if (r.changes) bump(); return Number(r.changes); },
 
     userCount: () => Number(q.userCount.get().n),
     userByName: (u) => q.userByName.get(u),

@@ -102,17 +102,20 @@ function Lexicon() {
   if (!data) return <div className="spinner" aria-label="Memuat" />;
   const rows = data.signs.filter((s) => s.label.includes(q.trim().toLowerCase()));
 
-  const rename = async (s: SignInfo) => {
+  const run = async (fn: () => Promise<unknown>, ok: string) => {
+    try { await fn(); setMsg(ok); } catch (e: any) { setMsg(`Gagal: ${e.message}`); }
+    reload();
+  };
+  const rename = (s: SignInfo) => {
     const to = prompt(`Ganti label "${s.label}" menjadi:`, s.label);
     if (!to || to.trim().toLowerCase() === s.label) return;
-    await api.admin.updateLabel(s.label, { label: to }); setMsg(`Label "${s.label}" diganti menjadi "${to.trim().toLowerCase()}".`); reload();
+    run(() => api.admin.updateLabel(s.label, { label: to }), `Label "${s.label}" diganti menjadi "${to.trim().toLowerCase()}".`);
   };
-  const toggleKind = async (s: SignInfo) => {
-    await api.admin.updateLabel(s.label, { kind: s.kind === 'static' ? 'dynamic' : 'static' }); reload();
-  };
-  const remove = async (s: SignInfo) => {
+  const toggleKind = (s: SignInfo) =>
+    run(() => api.admin.updateLabel(s.label, { kind: s.kind === 'static' ? 'dynamic' : 'static' }), `Jenis "${s.label}" diubah.`);
+  const remove = (s: SignInfo) => {
     if (!confirm(`Hapus isyarat "${s.label}" beserta ${s.samples} contohnya? Tindakan ini tidak bisa dibatalkan.`)) return;
-    await api.admin.deleteLabel(s.label); setMsg(`Isyarat "${s.label}" dihapus.`); reload();
+    run(() => api.admin.deleteLabel(s.label), `Isyarat "${s.label}" dihapus.`);
   };
 
   return (
@@ -128,7 +131,7 @@ function Lexicon() {
           <tbody>
             {rows.map((s) => (
               <tr key={s.label + s.kind}>
-                <td><button className="linklike strong" onClick={async () => setOpen({ label: s.label, samples: (await api.samplesFor(s.label)).samples })}>{s.label}</button></td>
+                <td><button className="linklike strong" onClick={() => api.samplesFor(s.label).then((r) => setOpen({ label: s.label, samples: r.samples })).catch((e) => setMsg(e.message))}>{s.label}</button></td>
                 <td>{s.kind === 'static' ? 'statis' : 'dinamis'}</td>
                 <td className={`num ${s.samples < TARGET_SAMPLES ? 'low' : ''}`}>{s.samples}</td>
                 <td>{s.recorders.join(', ') || '-'}</td>
@@ -145,8 +148,8 @@ function Lexicon() {
         </table>
       </div>
       {open && (
-        <div className="modal" onClick={() => setOpen(null)}>
-          <div className="box modal-card" role="dialog" aria-label={`Contoh ${open.label}`} onClick={(e) => e.stopPropagation()}>
+        <div className="modal" onClick={() => setOpen(null)} onKeyDown={(e) => e.key === 'Escape' && setOpen(null)}>
+          <div className="box modal-card" role="dialog" aria-modal="true" aria-label={`Contoh ${open.label}`} onClick={(e) => e.stopPropagation()}>
             <h2>“{open.label}”, {open.samples.length} contoh</h2>
             <div className="sample-grid">
               {open.samples.map((x) => (
@@ -154,8 +157,10 @@ function Lexicon() {
                   <LoopPreview frames={x.frames} className="sample-canvas" />
                   <small>#{x.id} · {x.recorder ?? '-'}</small>
                   <button className="btn sm danger" onClick={async () => {
-                    await api.deleteSample(x.id);
-                    setOpen({ ...open, samples: open.samples.filter((y) => y.id !== x.id) }); reload();
+                    try {
+                      await api.deleteSample(x.id);
+                      setOpen((cur) => cur && { ...cur, samples: cur.samples.filter((y) => y.id !== x.id) }); reload();
+                    } catch (e: any) { setMsg(e.message); }
                   }}>Hapus</button>
                 </div>
               ))}
@@ -177,7 +182,7 @@ function Team({ myId }: { myId: number }) {
   if (!data) return <div className="spinner" aria-label="Memuat" />;
 
   const act = async (fn: () => Promise<unknown>, ok: string) => {
-    try { await fn(); setMsg(ok); setFerr(''); reload(); } catch (e: any) { setFerr(e.message); }
+    try { await fn(); setMsg(ok); setFerr(''); reload(); return true; } catch (e: any) { setFerr(e.message); setMsg(''); return false; }
   };
   const genPass = () => Array.from(crypto.getRandomValues(new Uint8Array(9)), (b) => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('');
 
@@ -220,7 +225,7 @@ function Team({ myId }: { myId: number }) {
         <form className="stack" onSubmit={(e) => {
           e.preventDefault();
           const f = { ...form };
-          act(() => api.admin.addUser(f), `Akun ${f.username} dibuat. Kata sandi: ${f.password}`).then(() => setForm({ username: '', name: '', role: 'tim', password: '' }));
+          act(() => api.admin.addUser(f), `Akun ${f.username} dibuat. Kata sandi: ${f.password}`).then((ok) => ok && setForm({ username: '', name: '', role: 'tim', password: '' }));
         }}>
           <label className="field"><span>Nama tampilan</span><input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required /></label>
           <label className="field"><span>Nama pengguna</span><input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value.toLowerCase() })} placeholder="huruf kecil, mis. rani" autoCapitalize="none" required /></label>
