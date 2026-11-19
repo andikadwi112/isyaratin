@@ -1,0 +1,228 @@
+===============================================================================
+  RUANG WICARA (RWSYS)
+  Platform Video Call Dua Arah: Bahasa Isyarat (BISINDO) <-> Suara
+  Mata Kuliah: Perancangan Aplikasi
+  Alamat: https://rwsys.my.id
+  Dokumen konsep, versi 0.1 (19 November 2026)
+===============================================================================
+
+1. LATAR BELAKANG
+-----------------
+Teman Tuli dan Teman Dengar sering kesulitan berkomunikasi langsung karena
+tidak semua orang menguasai bahasa isyarat. Aplikasi penerjemah isyarat yang
+sudah ada umumnya hanya bekerja SATU ARAH dan untuk SATU ORANG di depan
+webcam: isyarat diubah jadi teks, selesai. Model seperti ini sudah banyak
+contohnya (open source MediaPipe Hand Landmarker, dll.).
+
+Ruang Wicara mengambil langkah lebih jauh, yaitu PERCAKAPAN DUA ARAH secara
+REAL-TIME lewat VIDEO CALL:
+
+  - Teman Tuli berisyarat  -> lawan bicara melihat SUBTITLE + mendengar SUARA
+  - Teman Dengar berbicara -> Teman Tuli melihat SUBTITLE + ANIMASI ISYARAT
+
+Keduanya cukup membuka browser, tanpa instal aplikasi.
+
+
+2. NILAI JUAL (PEMBEDA DARI APLIKASI SEJENIS)
+---------------------------------------------
+ a. Dua arah dalam satu panggilan. Bukan sekadar "penerjemah webcam", tapi
+    alat komunikasi utuh (seperti Zoom/WA call yang inklusif).
+ b. Animasi isyarat "tangan kerangka". Ucapan lawan bicara diperagakan
+    sebagai animasi tangan yang dibuat dari rekaman landmark tim, jadi tidak
+    butuh video isyarat dan tidak butuh avatar 3D yang mahal. Kata yang belum
+    ada di kamus otomatis DIEJA dengan abjad jari.
+ c. Dataset dan kamus dibangun sendiri (Studio Rekam). Satu kali rekam punya
+    dua fungsi sekaligus: (1) data latih AI pengenal isyarat dan (2) animasi
+    kamus isyarat. Kamus bisa terus bertambah tanpa coding ulang.
+ d. Few-shot learning. Cukup 5-10 contoh per isyarat, tanpa training
+    berjam-jam dan tanpa GPU. Rekaman baru langsung dipakai semua pengguna.
+ e. Privasi. Pengenalan tangan dan suara berjalan di perangkat pengguna;
+    video tidak dikirim ke server untuk diproses. Video call bersifat
+    peer-to-peer (langsung antar perangkat).
+ f. Fokus BISINDO, bahasa isyarat yang dipakai sehari-hari oleh komunitas
+    Tuli Indonesia.
+
+
+3. PENGGUNA (AKTOR)
+-------------------
+ 1. Pengguna Tuli ("Saya berisyarat")
+    - berisyarat di depan kamera -> diterjemahkan ke teks & suara
+    - melihat ucapan lawan bicara sebagai teks + animasi isyarat
+    - cadangan: tombol frasa cepat & mengetik
+ 2. Pengguna Dengar ("Saya berbicara")
+    - berbicara biasa -> diubah ke teks -> tampil di layar Teman Tuli
+    - mendengar isyarat Teman Tuli dibacakan (text-to-speech)
+ 3. Tim/Admin Kamus (Studio Rekam, dilindungi PIN tim)
+    - merekam contoh isyarat (huruf & kata)
+    - menguji akurasi AI, menghapus rekaman yang jelek
+
+
+4. FITUR YANG SUDAH JADI (PROTOTIPE v0.1)
+-----------------------------------------
+ [Beranda]       pilih nama & peran, buat ruang baru / gabung pakai kode
+ [Video call]    - 1 lawan 1, kualitas hingga 720p 30fps
+                 - tautan undangan (salin/bagikan), kode ruang acak
+                 - indikator koneksi: P2P/Relay, ping, bitrate, fps
+                 - subtitle besar di atas video
+                 - transkrip percakapan + kolom ketik
+                 - mic/kamera on-off, tampilan HP (responsif)
+ [Sisi Tuli]     - deteksi tangan real-time + overlay kerangka tangan
+                 - pengenal huruf (statis) & kata (dinamis)
+                 - penyusun kalimat otomatis (turunkan tangan 2 detik = kirim)
+                 - pengatur kepekaan, frasa cepat, panel animasi isyarat
+ [Sisi Dengar]   - suara -> teks (bahasa Indonesia), nyala ulang otomatis
+                 - teks -> suara (membacakan isyarat lawan bicara)
+ [Studio Rekam]  - hitung mundur, rekam, pratinjau animasi, simpan
+                 - rekam beruntun 3/5/10x, daftar progres A-Z & kosakata
+                 - tab "Uji pengenal AI" untuk mengetes akurasi
+ [Kamus Isyarat] - galeri animasi semua isyarat + "coba terjemahkan kalimat"
+
+
+5. ALUR KERJA SISTEM
+--------------------
+
+  PENGGUNA TULI                                         PENGGUNA DENGAR
+  ------------                                          ---------------
+  Kamera                                                Mikrofon
+    |                                                      |
+  MediaPipe Hand Landmarker                             Web Speech API
+  (21 titik sendi per tangan)                           (suara -> teks)
+    |                                                      |
+  Pengenal isyarat (kNN + DTW)                             |
+    |                                                      |
+  Penyusun kalimat                                         |
+    |                                                      |
+    +---- teks (WebSocket) --------------------------->  Subtitle + Suara (TTS)
+                                                           |
+  Subtitle + Animasi isyarat  <------ teks (WebSocket) ----+
+  (kamus landmark / ejaan jari)
+
+  Video & audio kedua pihak: WebRTC peer-to-peer
+  (jika jaringan memblokir, lewat TURN server rwsys.my.id)
+
+
+6. CARA KERJA AI PENGENAL ISYARAT (UNTUK PRESENTASI)
+----------------------------------------------------
+ Tahap 1. Deteksi tangan
+   MediaPipe (Google) mendeteksi 21 titik sendi tiap tangan (maks. 2 tangan)
+   kira-kira 30 kali per detik, langsung di browser (WebAssembly + GPU).
+
+ Tahap 2. Normalisasi
+   Titik-titik dibuat relatif terhadap pergelangan tangan dan diskalakan
+   menurut ukuran tangan, sehingga posisi duduk / jarak ke kamera tidak
+   berpengaruh. Kecepatan gerak pergelangan juga dihitung.
+
+ Tahap 3a. Isyarat STATIS (huruf abjad jari, pose diam)
+   k-Nearest Neighbor (k=5): pose saat ini dibandingkan dengan semua contoh
+   rekaman. Huruf diterima jika cukup mirip DAN ditahan stabil ±0,3 detik.
+
+ Tahap 3b. Isyarat DINAMIS (kata dengan gerakan)
+   Streaming Subsequence Dynamic Time Warping (algoritma SPRING): gerakan
+   dicocokkan dengan template rekaman meskipun kecepatannya berbeda dan
+   tanpa perlu menekan tombol mulai/selesai.
+
+ Tahap 4. Ambang otomatis
+   Batas "cukup mirip" dihitung otomatis dari variasi antar contoh rekaman
+   tim (kalibrasi), dan bisa diatur lewat slider kepekaan.
+
+ Tahap 5. Penyusun kalimat
+   Huruf dikumpulkan jadi kata (ejaan); jika tangan turun ±1 detik kata
+   selesai; ±2 detik kalimat dikirim dan dibacakan di sisi lawan bicara.
+
+ Pengujian otomatis: sudah ada tes dengan data tangan sintetis (ejaan
+ "b-a-b", gerakan "halo" & "turun", dan uji pose asing = tidak ada deteksi
+ palsu). Semua lulus.
+
+
+7. TEKNOLOGI
+------------
+ Frontend    : React 18 + TypeScript + Vite
+ AI tangan   : MediaPipe Tasks Vision (Hand Landmarker), di-host sendiri
+ Pengenal    : kNN + streaming DTW (ditulis sendiri, TypeScript)
+ Suara       : Web Speech API (SpeechRecognition id-ID & speechSynthesis)
+ Video call  : WebRTC (perfect negotiation, VP9/VP8, 1,8 Mbps, mode
+               "maintain-framerate" agar gerakan isyarat tetap halus)
+ Backend     : Node.js 24 (HTTP API + WebSocket signaling), SQLite bawaan
+ TURN/STUN   : coturn (UDP/TCP 3478, TLS 5349), kredensial sementara HMAC
+ Web server  : Nginx (HTTP/2, TLS 1.2/1.3, gzip statis, cache aset)
+ Server      : Ubuntu 22.04, 2 vCPU, 3,6 GB RAM, rwsys.my.id (Let's Encrypt)
+
+
+8. RANCANGAN DATA (ERD SEDERHANA)
+---------------------------------
+ Tabel samples (kamus isyarat)
+   id          INTEGER  PK
+   label       TEXT     huruf / kata, mis. "a", "terima kasih"
+   kind        TEXT     'static' | 'dynamic'
+   frames      TEXT     JSON: deretan frame {l:[63 angka], r:[63 angka], t:ms}
+   n_frames    INTEGER
+   recorder    TEXT     nama anggota tim yang merekam
+   created_at  INTEGER
+
+ Ruang panggilan TIDAK disimpan di database (hanya di memori server selama
+ panggilan berlangsung): lebih privat dan ringan.
+
+
+9. API & PROTOKOL (RINGKAS)
+---------------------------
+ GET  /api/turn                 kredensial ICE/TURN sementara (6 jam)
+ POST /api/rooms                buat kode ruang
+ GET  /api/signs                daftar isyarat + jumlah contoh
+ GET  /api/signs/data           semua contoh (dengan ETag/cache)
+ POST /api/signs/samples        simpan contoh baru  (butuh PIN tim)
+ DEL  /api/signs/samples/:id    hapus contoh        (butuh PIN tim)
+ WS   /ws   pesan: join, signal (SDP/ICE), caption, state, leave
+
+
+10. KEAMANAN & OPTIMASI SERVER
+------------------------------
+ - HTTPS wajib (kamera/mic browser hanya jalan di HTTPS), HSTS
+ - Firewall UFW: hanya 22, 80, 443, 3478, 5349, 49160-49400/udp
+ - SSH hanya pakai key (password dimatikan), fail2ban aktif
+ - TURN memakai kredensial sementara (tidak ada password permanen),
+   memblokir akses ke IP privat, kuota per pengguna
+ - Service Node berjalan sebagai user khusus dengan sandbox systemd,
+   batas memori 512 MB, restart otomatis
+ - Kernel: TCP BBR, buffer UDP besar untuk media, swap 4 GB
+ - Nginx: HTTP/2, gzip statis (WASM 9,4 MB -> 2,9 MB), cache aset 1 tahun,
+   rate limit API, WebSocket timeout 1 jam
+ - Update keamanan otomatis (unattended-upgrades), sertifikat auto-renew
+
+
+11. KETERBATASAN (JUJUR UNTUK PRESENTASI)
+-----------------------------------------
+ - Mengenali KATA PER KATA (kosakata terbatas), bukan kalimat isyarat yang
+   mengalir bebas; itu masih topik riset dunia.
+ - Akurasi bergantung pada jumlah & variasi rekaman tim.
+ - Ekspresi wajah & gerak tubuh (bagian dari BISINDO) belum dianalisis.
+ - Suara -> teks paling baik di Google Chrome / Edge (butuh internet).
+ - Satu ruang untuk 2 orang.
+
+
+12. RENCANA PENGEMBANGAN (ROADMAP)
+----------------------------------
+ Tahap 1 (sekarang): prototipe jalan, kamus kosong -> tim mulai merekam
+                     26 huruf + ±30 kata dasar (target 8 contoh/isyarat)
+ Tahap 2: rekam dengan banyak anggota & pencahayaan berbeda, uji akurasi
+          (confusion matrix) untuk laporan
+ Tahap 3: model neural network kecil (LSTM/Transformer pada landmark) yang
+          dilatih dari dataset yang sama -> kosakata lebih banyak
+ Tahap 4: tambah pose tubuh & wajah (MediaPipe Holistic), mode grup,
+          riwayat percakapan, mode latihan isyarat untuk Teman Dengar
+
+
+13. CARA DEMO MALAM INI
+-----------------------
+ 1. Buka https://rwsys.my.id di laptop (Chrome), pilih "Saya berisyarat",
+    klik "Buat ruang baru". Salin tautan undangan.
+ 2. Buka tautan itu di HP/laptop lain (Chrome), pilih "Saya berbicara".
+ 3. Video call tersambung. Pengguna Dengar cukup BERBICARA: teks muncul
+    di layar Tuli dan dieja sebagai isyarat.
+ 4. Pengguna Tuli: klik frasa cepat / ketik -> dibacakan di sisi Dengar.
+ 5. Untuk isyarat sungguhan: buka https://rwsys.my.id/rekam (PIN tim),
+    rekam beberapa huruf (mis. A, B, C, 5x masing-masing) dan beberapa
+    kata (mis. "halo", "terima kasih"). Uji di tab "Uji pengenal AI",
+    lalu coba di video call.
+ Tips: cahaya terang, tangan terlihat jelas di kamera, latar tidak ramai.
+ Untuk menguji jalur TURN: tambahkan ?relay=1 di akhir tautan ruang.
+===============================================================================

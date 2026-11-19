@@ -1,0 +1,405 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CallSession, type CallStatus, type Caption, type NetStats, type PeerInfo, type PeerState } from '../lib/call';
+import { getProfile, type Profile } from '../lib/profile';
+import { ProfileForm } from '../components/ProfileForm';
+import { Icon, Logo } from '../components/Icons';
+import { HandCanvas, type HandCanvasHandle } from '../components/HandCanvas';
+import { SignPlayer, type SignPlayerHandle } from '../components/SignPlayer';
+import { HandTracker, hasHands, loadHandLandmarker } from '../lib/hands';
+import { Recognizer, SignComposer, type RecognizerLive, type Sample } from '../lib/recognizer';
+import { loadSamples } from '../lib/api';
+import { SpeechToText, speak, stopSpeaking, sttSupported, ttsSupported, voiceName, type SttState } from '../lib/speech';
+import { navigate, Link } from '../router';
+
+interface Line { id: string; who: 'me' | 'peer'; text: string; final: boolean; source: Caption['source']; at: number }
+
+const uid = () => Math.random().toString(36).slice(2, 10);
+const QUICK = ['Halo!', 'Terima kasih', 'Bisa diulang?', 'Tolong bicara pelan-pelan', 'Ya', 'Tidak', 'Tunggu sebentar', 'Saya paham'];
+
+export function Room({ code }: { code: string }) {
+  const [profile, setProfile] = useState<Profile | null>(getProfile());
+  const [joined, setJoined] = useState(false);
+  if (!joined || !profile) {
+    return (
+      <main className="lobby">
+        <Link href="/" className="brand lobby-brand"><Logo /> <span>Ruang<b>Wicara</b></span></Link>
+        <div className="card lobby-card">
+          <span className="eyebrow">Ruang <code>{code}</code></span>
+          <h2>Siap bergabung?</h2>
+          <p className="muted">Izinkan akses kamera & mikrofon saat diminta browser.</p>
+          <ProfileForm submitLabel="Masuk ke ruang" onSubmit={(p) => { setProfile(p); setJoined(true); }} />
+        </div>
+      </main>
+    );
+  }
+  return <Call code={code} profile={profile} />;
+}
+
+const STATUS_TEXT: Record<CallStatus, string> = {
+  connecting: 'Menghubungkan…', waiting: 'Menunggu lawan bicara', calling: 'Menyambungkan panggilan…',
+  connected: 'Terhubung', reconnecting: 'Menyambung ulang…', full: 'Ruang penuh', closed: 'Panggilan berakhir',
+};
+
+function Call({ code, profile }: { code: string; profile: Profile }) {
+  const isTuli = profile.role === 'tuli';
+  const localV = useRef<HTMLVideoElement>(null);
+  const remoteV = useRef<HTMLVideoElement>(null);
+  const overlay = useRef<HandCanvasHandle>(null);
+  const player = useRef<SignPlayerHandle>(null);
+  const callRef = useRef<CallSession | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const linesBox = useRef<HTMLDivElement>(null);
+
+  const [streamReady, setStreamReady] = useState(false);
+  const [status, setStatus] = useState<CallStatus>('connecting');
+  const [peer, setPeer] = useState<PeerInfo | null>(null);
+  const [peerState, setPeerState] = useState<PeerState>({});
+  const [stats, setStats] = useState<NetStats | null>(null);
+  const [hasRemote, setHasRemote] = useState(false);
+  const [mic, setMic] = useState(true);
+  const [cam, setCam] = useState(true);
+  const [lines, setLines] = useState<Line[]>([]);
+  const [overlayCap, setOverlayCap] = useState<{ text: string; final: boolean } | null>(null);
+  const [notice, setNotice] = useState('');
+  const [typed, setTyped] = useState('');
+  const [panelOpen, setPanelOpen] = useState(true);
+
+  // Tuli
+  const [signing, setSigning] = useState(isTuli);
+  const [samples, setSamples] = useState<Sample[]>([]);
+  const [modelState, setModelState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [live, setLive] = useState<RecognizerLive | null>(null);
+  const [draft, setDraft] = useState('');
+  const [fps, setFps] = useState(0);
+  const [sens, setSens] = useState(1);
+  const recognizer = useMemo(() => new Recognizer(), []);
+
+  // Dengar
+  const [listening, setListening] = useState(!isTuli && sttSupported);
+  const [sttState, setSttState] = useState<SttState>(sttSupported ? 'off' : 'unsupported');
+  const [myLive, setMyLive] = useState('');
+  const [tts, setTts] = useState(!isTuli && ttsSupported);
+  const ttsRef = useRef(tts);
+  ttsRef.current = tts;
+
+  const toast = useCallback((t: string) => { setNotice(t); window.setTimeout(() => setNotice((n) => (n === t ? '' : n)), 4500); }, []);
+
+  const upsert = useCallback((l: Line) => {
+    setLines((xs) => {
+      const i = xs.findIndex((x) => x.id === l.id && x.who === l.who);
+      if (i >= 0) { const c = xs.slice(); c[i] = l; return c; }
+      return [...xs.slice(-199), l];
+    });
+  }, []);
+
+  // ---- media + panggilan ----
+  useEffect(() => {
+    let cancelled = false;
+    let capTimer = 0;
+    (async () => {
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 }, facingMode: 'user' },
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        });
+      } catch (e: any) {
+        try { stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true }); }
+        catch {
+          toast(`Kamera/mikrofon tidak bisa diakses (${e?.name || 'error'}). Kamu tetap bisa mengetik.`);
+          stream = new MediaStream();
+        }
+      }
+      if (cancelled) { stream.getTracks().forEach((t) => t.stop()); return; }
+      streamRef.current = stream;
+      if (localV.current) localV.current.srcObject = stream;
+      setStreamReady(true);
+
+      const call = new CallSession(code, { name: profile.name, role: profile.role }, stream, {
+        status: setStatus,
+        peer: setPeer,
+        peerState: setPeerState,
+        stats: setStats,
+        remoteStream: (s) => {
+          if (remoteV.current && remoteV.current.srcObject !== s) remoteV.current.srcObject = s;
+          setHasRemote(!!s);
+        },
+        caption: (c) => {
+          if (!c.text) {
+            setLines((xs) => xs.filter((x) => !(x.who === 'peer' && x.id === c.id)));
+            setOverlayCap(null);
+            return;
+          }
+          upsert({ id: c.id, who: 'peer', text: c.text, final: c.final, source: c.source, at: Date.now() });
+          setOverlayCap({ text: c.text, final: c.final });
+          clearTimeout(capTimer);
+          if (c.final) capTimer = window.setTimeout(() => setOverlayCap(null), 7000);
+          if (c.final && c.text) {
+            if (isTuli && c.source !== 'sign') player.current?.enqueue(c.text);
+            if (!isTuli && c.source !== 'speech' && ttsRef.current) speak(c.text);
+          }
+        },
+      });
+      callRef.current = call;
+      call.start();
+    })();
+    return () => {
+      cancelled = true;
+      clearTimeout(capTimer);
+      callRef.current?.close();
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      stopSpeaking();
+    };
+  }, [code, profile, isTuli, toast, upsert]);
+
+  // gulir hanya kotak transkrip (bukan seluruh panel, agar animasi isyarat tetap terlihat)
+  useEffect(() => { const b = linesBox.current; if (b) b.scrollTo({ top: b.scrollHeight, behavior: 'smooth' }); }, [lines]);
+
+  // kirim status perangkat ke lawan bicara
+  useEffect(() => {
+    callRef.current?.sendState({ mic, cam, listening: listening && mic, signing });
+  }, [mic, cam, listening, signing, status]);
+
+  // ---- Tuli: kamus + pengenal isyarat ----
+  useEffect(() => {
+    if (!isTuli) return;
+    loadSamples().then((s) => { setSamples(s); recognizer.load(s); }).catch(() => toast('Gagal memuat kamus isyarat'));
+    loadHandLandmarker().then(() => setModelState('ready')).catch(() => setModelState('error'));
+  }, [isTuli, recognizer, toast]);
+
+  useEffect(() => { recognizer.sensitivity = sens; }, [sens, recognizer]);
+
+  const composer = useMemo(() => {
+    let id = uid();
+    return new SignComposer((text, final) => {
+      setDraft(final ? '' : text);
+      callRef.current?.sendCaption({ id, text, final, source: 'sign' });
+      if (final) { upsert({ id, who: 'me', text, final: true, source: 'sign', at: Date.now() }); id = uid(); }
+    });
+  }, [upsert]);
+
+  useEffect(() => {
+    if (!isTuli || !signing || !streamReady || !cam || !localV.current) return;
+    const tracker = new HandTracker(localV.current, (f) => {
+      overlay.current?.draw(f, { mirror: true, fit: 'cover' });
+      const ev = recognizer.ready ? recognizer.push(f, f.t!) : null;
+      if (ev) composer.add(ev.label);
+      composer.tick(hasHands(f), f.t!);
+    }, 30);
+    tracker.start().catch(() => setModelState('error'));
+    const iv = window.setInterval(() => { setLive({ ...recognizer.live }); setFps(tracker.fps); }, 120);
+    return () => { tracker.stop(); clearInterval(iv); overlay.current?.draw(null); setLive(null); };
+  }, [isTuli, signing, streamReady, cam, recognizer, composer]);
+
+  // ---- Dengar: suara → teks ----
+  useEffect(() => {
+    if (isTuli || !listening || !mic) { setMyLive(''); return; }
+    let id = uid();
+    const stt = new SpeechToText(
+      (text, final) => {
+        callRef.current?.sendCaption({ id, text, final, source: 'speech' });
+        if (final) { upsert({ id, who: 'me', text, final: true, source: 'speech', at: Date.now() }); id = uid(); setMyLive(''); }
+        else setMyLive(text);
+      },
+      (s, detail) => { setSttState(s); if (detail) toast(detail); },
+    );
+    stt.start();
+    return () => stt.stop();
+  }, [isTuli, listening, mic, toast, upsert]);
+
+  // ---- aksi ----
+  const sendText = (text: string) => {
+    const t = text.trim();
+    if (!t) return;
+    const id = uid();
+    callRef.current?.sendCaption({ id, text: t, final: true, source: 'text' });
+    upsert({ id, who: 'me', text: t, final: true, source: 'text', at: Date.now() });
+  };
+
+  const toggleMic = () => { const v = !mic; streamRef.current?.getAudioTracks().forEach((t) => (t.enabled = v)); setMic(v); };
+  const toggleCam = () => { const v = !cam; streamRef.current?.getVideoTracks().forEach((t) => (t.enabled = v)); setCam(v); };
+  const invite = `${location.origin}/r/${code}`;
+  const copyInvite = async () => {
+    try {
+      if (navigator.share && /Mobi|Android/i.test(navigator.userAgent)) await navigator.share({ title: 'Ruang Wicara', text: 'Gabung video call isyarat denganku', url: invite });
+      else { await navigator.clipboard.writeText(invite); toast('Tautan undangan disalin'); }
+    } catch { /* dibatalkan */ }
+  };
+  const leave = () => { callRef.current?.close(); navigate('/'); };
+
+  const peerRoleText = peer ? (peer.role === 'tuli' ? 'berisyarat' : 'berbicara') : '';
+
+  return (
+    <div className={`call ${panelOpen ? '' : 'panel-closed'}`}>
+      <section className="stage">
+        <div className="stage-top">
+          <span className={`pill status-${status}`}><i />{STATUS_TEXT[status]}</span>
+          {stats && status === 'connected' && (
+            <span className="pill subtle" title="Jalur koneksi media">
+              <Icon name="wifi" size={14} /> {stats.type === 'relay' ? 'Relay TURN' : 'P2P langsung'}
+              {stats.rttMs != null && ` · ${stats.rttMs} ms`}{stats.inKbps != null && ` · ↓${(stats.inKbps / 1000).toFixed(1)} Mbps`}
+              {stats.fps ? ` · ${Math.round(stats.fps)} fps` : ''}
+            </span>
+          )}
+          <button className="pill subtle btn-pill" onClick={copyInvite}><Icon name="link" size={14} /> {code}</button>
+        </div>
+
+        <video ref={remoteV} className={`remote ${hasRemote ? '' : 'hidden'}`} autoPlay playsInline />
+        {!hasRemote && (
+          <div className="waiting">
+            {status === 'full' ? (
+              <><h2>Ruang sudah penuh</h2><p className="muted">Satu ruang hanya untuk 2 orang. Buat ruang baru dari beranda.</p>
+                <button className="btn primary" onClick={() => navigate('/')}>Ke beranda</button></>
+            ) : peer ? (
+              <><div className="spinner" /><h2>Menyambungkan dengan {peer.name}…</h2></>
+            ) : (
+              <>
+                <div className="pulse-ring"><Icon name="users" size={32} /></div>
+                <h2>Menunggu lawan bicara</h2>
+                <p className="muted">Bagikan tautan ini ke temanmu:</p>
+                <div className="invite">
+                  <code>{invite}</code>
+                  <button className="btn primary" onClick={copyInvite}><Icon name="copy" size={16} /> Salin</button>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+        {peer && hasRemote && (
+          <div className="peer-tag">
+            <b>{peer.name}</b> · {peerRoleText}
+            {peerState.mic === false && <Icon name="micOff" size={14} />}
+            {peerState.listening && <span className="mini">🎙 suara→teks aktif</span>}
+            {peerState.signing && <span className="mini">✋ pengenal isyarat aktif</span>}
+          </div>
+        )}
+        {overlayCap?.text && (
+          <div className={`caption ${overlayCap.final ? 'final' : ''}`} aria-live="polite">{overlayCap.text}</div>
+        )}
+
+        <div className={`local ${cam ? '' : 'cam-off'}`}>
+          <video ref={localV} autoPlay playsInline muted />
+          <HandCanvas ref={overlay} className="local-overlay" />
+          {isTuli && live && live.holdProgress > 0 && (
+            <div className="hold"><i style={{ width: `${live.holdProgress * 100}%` }} /></div>
+          )}
+          <span className="local-name">Kamu</span>
+        </div>
+
+        <div className="controls">
+          <button className={`ctl ${mic ? '' : 'off'}`} onClick={toggleMic} title="Mikrofon"><Icon name={mic ? 'mic' : 'micOff'} /></button>
+          <button className={`ctl ${cam ? '' : 'off'}`} onClick={toggleCam} title="Kamera"><Icon name={cam ? 'cam' : 'camOff'} /></button>
+          {isTuli ? (
+            <button className={`ctl ${signing ? 'on' : ''}`} onClick={() => setSigning(!signing)} title="Pengenal isyarat"><Icon name="hand" /></button>
+          ) : (
+            <>
+              <button className={`ctl ${listening ? 'on' : ''}`} disabled={!sttSupported} onClick={() => setListening(!listening)} title="Suara → teks"><Icon name="keyboard" /></button>
+              <button className={`ctl ${tts ? 'on' : ''}`} disabled={!ttsSupported} onClick={() => { if (tts) stopSpeaking(); setTts(!tts); }} title="Bacakan isyarat lawan bicara"><Icon name={tts ? 'speaker' : 'speakerOff'} /></button>
+            </>
+          )}
+          <button className="ctl" onClick={copyInvite} title="Undang"><Icon name="share" /></button>
+          <button className="ctl panel-toggle" onClick={() => setPanelOpen(!panelOpen)} title="Panel"><Icon name="book" /></button>
+          <button className="ctl danger" onClick={leave} title="Akhiri"><Icon name="phoneOff" /></button>
+        </div>
+      </section>
+
+      <aside className="panel">
+        {isTuli ? (
+          <>
+            <div className="card pcard">
+              <h3><Icon name="ear" size={18} /> Ucapan lawan bicara → isyarat</h3>
+              <SignPlayer ref={player} samples={samples} />
+            </div>
+
+            <div className="card pcard">
+              <h3><Icon name="hand" size={18} /> Isyaratku → suara</h3>
+              {modelState === 'loading' && <p className="muted small">Memuat model AI tangan…</p>}
+              {modelState === 'error' && <p className="error small">Model tangan gagal dimuat. Coba muat ulang halaman.</p>}
+              {!recognizer.ready && samples.length === 0 && modelState !== 'loading' && (
+                <p className="warn small">Kamus isyarat masih kosong. Rekam isyarat dulu di <Link href="/rekam">Studio Rekam</Link>, atau gunakan tombol frasa/ketik di bawah.</p>
+              )}
+              <div className="detect">
+                <span className={`dot ${live?.hands ? 'on' : ''}`} /> {live?.hands ? (live.moving ? 'Tangan bergerak' : 'Tangan terdeteksi') : signing ? 'Arahkan tangan ke kamera' : 'Pengenal dimatikan'}
+                {signing && <span className="muted small"> · {fps} fps</span>}
+              </div>
+              {live?.staticBest && (
+                <div className="guess">
+                  <span>Pose: <b>{live.staticBest.label.toUpperCase()}</b></span>
+                  <meter min={0} max={1} value={Math.max(0, 1 - live.staticBest.dist / (live.staticBest.thr * 1.5))} />
+                </div>
+              )}
+              {live?.dynBest && (
+                <div className="guess">
+                  <span>Gerakan: <b>{live.dynBest.label}</b></span>
+                  <meter min={0} max={1} value={Math.max(0, 1 - live.dynBest.cost / (live.dynBest.thr * 1.5))} />
+                </div>
+              )}
+              <div className="draft">
+                <span className={draft ? '' : 'muted'}>{draft || 'Kalimat dari isyaratmu muncul di sini…'}</span>
+              </div>
+              <div className="row">
+                <button className="btn primary sm" onClick={() => composer.send()} disabled={!draft}><Icon name="send" size={16} /> Kirim</button>
+                <button className="btn sm" onClick={() => composer.backspace()} disabled={!draft}>⌫ Hapus</button>
+                <button className="btn sm ghost" onClick={() => composer.clear()} disabled={!draft}>Bersihkan</button>
+              </div>
+              <label className="slider small">
+                Kepekaan <input type="range" min={0.6} max={1.8} step={0.1} value={sens} onChange={(e) => setSens(Number(e.target.value))} /> {sens.toFixed(1)}×
+              </label>
+              <p className="muted small">Turunkan tangan ±2 detik untuk mengirim otomatis.</p>
+            </div>
+
+            <div className="quick">
+              {QUICK.map((q) => <button key={q} className="chip" onClick={() => sendText(q)}>{q}</button>)}
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="card pcard">
+              <h3><Icon name="mic" size={18} /> Suaraku → teks & isyarat</h3>
+              {sttState === 'unsupported' ? (
+                <p className="warn small">Browser ini belum mendukung pengenalan suara. Gunakan Google Chrome / Edge terbaru. Kamu tetap bisa mengetik di bawah.</p>
+              ) : (
+                <div className="detect">
+                  <span className={`dot ${sttState === 'listening' && listening && mic ? 'on rec' : ''}`} />
+                  {!mic ? 'Mikrofon mati' : !listening ? 'Suara→teks dimatikan' : sttState === 'listening' ? 'Mendengarkan… bicaralah seperti biasa' : sttState === 'error' ? 'Ada kendala, mencoba lagi…' : 'Menyiapkan…'}
+                </div>
+              )}
+              <div className="draft"><span className={myLive ? '' : 'muted'}>{myLive || 'Ucapanmu akan tampil di sini dan di layar lawan bicara.'}</span></div>
+            </div>
+            <div className="card pcard">
+              <h3><Icon name="speaker" size={18} /> Isyarat lawan → suara</h3>
+              <p className="small muted">
+                {tts ? <>Isyarat lawan bicara dibacakan otomatis (suara: {voiceName()}).</> : 'Pembacaan suara dimatikan; subtitle tetap tampil.'}
+              </p>
+            </div>
+          </>
+        )}
+
+        <div className="card pcard transcript">
+          <h3>Transkrip</h3>
+          <div className="lines" ref={linesBox}>
+            {lines.length === 0 && <p className="muted small">Belum ada percakapan.</p>}
+            {lines.map((l) => (
+              <div key={l.who + l.id} className={`line ${l.who} ${l.final ? '' : 'interim'}`}>
+                <span className="who">{l.who === 'me' ? 'Kamu' : peer?.name ?? 'Lawan'} {l.source === 'sign' ? '✋' : l.source === 'speech' ? '🎙' : '⌨'}</span>
+                <span className="txt">{l.text}</span>
+                {l.who === 'peer' && isTuli && l.final && l.source !== 'sign' && (
+                  <button className="replay" title="Putar ulang isyarat" onClick={() => player.current?.enqueue(l.text)}><Icon name="play" size={12} /></button>
+                )}
+                {l.who === 'peer' && !isTuli && l.final && l.source !== 'speech' && (
+                  <button className="replay" title="Bacakan ulang" onClick={() => speak(l.text)}><Icon name="speaker" size={12} /></button>
+                )}
+              </div>
+            ))}
+          </div>
+          <form className="typebox" onSubmit={(e) => { e.preventDefault(); sendText(typed); setTyped(''); }}>
+            <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Ketik pesan…" aria-label="Ketik pesan" />
+            <button className="btn primary sm" aria-label="Kirim"><Icon name="send" size={16} /></button>
+          </form>
+        </div>
+      </aside>
+
+      {notice && <div className="toast" role="status">{notice}</div>}
+    </div>
+  );
+}

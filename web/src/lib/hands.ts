@@ -1,0 +1,106 @@
+// Deteksi landmark tangan (MediaPipe Hand Landmarker) langsung di browser.
+// Tidak ada video yang dikirim ke server — semua komputasi di perangkat pengguna.
+import { FilesetResolver, HandLandmarker, type HandLandmarkerResult } from '@mediapipe/tasks-vision';
+
+/**
+ * 21 titik × (x, y, z). y dalam 0..1 (tinggi gambar), x dikali rasio aspek (lebar/tinggi)
+ * supaya skala horizontal & vertikal sama. null = tangan tidak terlihat.
+ */
+export type Hand = number[] | null;
+export interface Frame { l: Hand; r: Hand; t?: number }
+
+let loader: Promise<HandLandmarker> | null = null;
+
+export function loadHandLandmarker(): Promise<HandLandmarker> {
+  if (!loader) {
+    loader = (async () => {
+      const files = await FilesetResolver.forVisionTasks('/mediapipe/wasm');
+      const make = (delegate: 'GPU' | 'CPU') =>
+        HandLandmarker.createFromOptions(files, {
+          baseOptions: { modelAssetPath: '/models/hand_landmarker.task', delegate },
+          runningMode: 'VIDEO',
+          numHands: 2,
+          minHandDetectionConfidence: 0.6,
+          minHandPresenceConfidence: 0.6,
+          minTrackingConfidence: 0.5,
+        });
+      try { return await make('GPU'); } catch (e) { console.warn('GPU delegate gagal, pakai CPU', e); return make('CPU'); }
+    })();
+    loader.catch(() => { loader = null; });
+  }
+  return loader;
+}
+
+const r3 = (n: number) => Math.round(n * 1000) / 1000;
+
+export function resultToFrame(res: HandLandmarkerResult, aspect = 1): Frame {
+  const f: Frame = { l: null, r: null };
+  res.landmarks.forEach((lm, i) => {
+    const side = res.handedness[i]?.[0]?.categoryName === 'Left' ? 'l' : 'r';
+    const key = f[side] ? (side === 'l' ? 'r' : 'l') : side; // dua tangan berlabel sama → isi slot kosong
+    if (f[key]) return;
+    f[key] = lm.flatMap((p) => [r3(p.x * aspect), r3(p.y), r3(p.z * aspect)]);
+  });
+  return f;
+}
+
+export const hasHands = (f: Frame) => !!(f.l || f.r);
+
+/**
+ * Menjalankan deteksi pada <video> secara terus-menerus (dibatasi maxFps).
+ * Memakai requestVideoFrameCallback agar hanya memproses frame kamera yang baru.
+ */
+export class HandTracker {
+  private running = false;
+  private lastTs = -1;
+  private lastRun = 0;
+  private handle = 0;
+  fps = 0;
+  private fpsCount = 0;
+  private fpsT = 0;
+
+  constructor(
+    private video: HTMLVideoElement,
+    private onFrame: (f: Frame) => void,
+    private maxFps = 30,
+  ) {}
+
+  async start() {
+    const lm = await loadHandLandmarker();
+    this.running = true;
+    const v = this.video as HTMLVideoElement & { requestVideoFrameCallback?: (cb: () => void) => number };
+    const tick = () => {
+      if (!this.running) return;
+      const now = performance.now();
+      if (v.readyState >= 2 && v.videoWidth > 0 && now - this.lastRun >= 1000 / this.maxFps - 2) {
+        this.lastRun = now;
+        const ts = Math.max(now, this.lastTs + 1);
+        this.lastTs = ts;
+        try {
+          const f = resultToFrame(lm.detectForVideo(v, ts), v.videoWidth / v.videoHeight);
+          f.t = now;
+          this.onFrame(f);
+        } catch (e) { console.warn(e); }
+        this.fpsCount++;
+        if (now - this.fpsT > 1000) { this.fps = this.fpsCount; this.fpsCount = 0; this.fpsT = now; }
+      }
+      this.handle = v.requestVideoFrameCallback ? v.requestVideoFrameCallback(tick) : requestAnimationFrame(tick);
+    };
+    tick();
+  }
+
+  stop() {
+    this.running = false;
+    const v = this.video as HTMLVideoElement & { cancelVideoFrameCallback?: (h: number) => void };
+    if (v.cancelVideoFrameCallback) v.cancelVideoFrameCallback(this.handle); else cancelAnimationFrame(this.handle);
+  }
+}
+
+// Sambungan tulang tangan (indeks landmark MediaPipe)
+export const HAND_BONES: [number, number][] = [
+  [0, 1], [1, 2], [2, 3], [3, 4],
+  [0, 5], [5, 6], [6, 7], [7, 8],
+  [5, 9], [9, 10], [10, 11], [11, 12],
+  [9, 13], [13, 14], [14, 15], [15, 16],
+  [13, 17], [17, 18], [18, 19], [19, 20], [0, 17],
+];
