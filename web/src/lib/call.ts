@@ -4,7 +4,7 @@
 export type Role = 'tuli' | 'dengar';
 export interface PeerInfo { id: string; name: string; role: Role }
 export interface Caption { id: string; text: string; final: boolean; source: 'speech' | 'sign' | 'text'; from?: string; at?: number }
-export interface PeerState { mic?: boolean; cam?: boolean; listening?: boolean; signing?: boolean }
+export interface PeerState { mic?: boolean; cam?: boolean; listening?: boolean; signing?: boolean; hasVideo?: boolean; hasAudio?: boolean }
 export interface NetStats { type: 'p2p' | 'relay' | '?'; rttMs?: number; outKbps?: number; inKbps?: number; fps?: number; res?: string }
 
 export type CallStatus = 'connecting' | 'waiting' | 'calling' | 'connected' | 'reconnecting' | 'full' | 'closed';
@@ -167,6 +167,10 @@ export class CallSession {
       if (track.kind === 'video') (track as any).contentHint = 'motion'; // isyarat = gerakan → utamakan kehalusan gerak
       pc.addTrack(track, this.local);
     }
+    // tetap siap MENERIMA video/suara lawan walau kamera/mic sendiri tidak tersedia
+    for (const kind of ['audio', 'video'] as const) {
+      if (!this.local.getTracks().some((t) => t.kind === kind)) pc.addTransceiver(kind, { direction: 'recvonly' });
+    }
     this.preferCodecs(pc);
 
     const remote = new MediaStream();
@@ -317,6 +321,17 @@ export class CallSession {
 
   sendCaption(c: Omit<Caption, 'from' | 'at'>) { this.sendWs({ type: 'caption', ...c }); }
   sendState(state: PeerState) { this.sendWs({ type: 'state', state }); }
+
+  /** Tambahkan track baru (mis. kamera/mic yang baru diizinkan) ke panggilan yang sedang berjalan. */
+  addLocalTrack(track: MediaStreamTrack) {
+    const pc = this.pc;
+    if (!pc) return;
+    if (track.kind === 'video') (track as any).contentHint = 'motion';
+    // pakai transceiver 'recvonly' yang sudah ada agar tidak menambah m-line baru
+    const tr = pc.getTransceivers().find((t) => t.receiver.track.kind === track.kind && !t.sender.track);
+    if (tr) { tr.direction = 'sendrecv'; tr.sender.replaceTrack(track).catch((e) => console.warn(e)); }
+    else pc.addTrack(track, this.local);
+  }
 
   /** Ganti kamera (mis. depan/belakang di HP) tanpa memutus panggilan. */
   async replaceVideoTrack(track: MediaStreamTrack) {

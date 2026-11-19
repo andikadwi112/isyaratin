@@ -62,6 +62,8 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
   const [notice, setNotice] = useState('');
   const [typed, setTyped] = useState('');
   const [panelOpen, setPanelOpen] = useState(true);
+  const [mediaIssue, setMediaIssue] = useState<MediaIssue>({});
+  const [remoteHasVideo, setRemoteHasVideo] = useState(false);
 
   // Tuli
   const [signing, setSigning] = useState(isTuli);
@@ -95,19 +97,9 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
     let cancelled = false;
     let capTimer = 0;
     (async () => {
-      let stream: MediaStream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 }, facingMode: 'user' },
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        });
-      } catch (e: any) {
-        try { stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true }); }
-        catch {
-          toast(`Kamera/mikrofon tidak bisa diakses (${e?.name || 'error'}). Kamu tetap bisa mengetik.`);
-          stream = new MediaStream();
-        }
-      }
+      const { stream, issue } = await acquireMedia();
+      setMediaIssue(issue);
+      if (issue.video || issue.audio) toast(mediaIssueText(issue));
       if (cancelled) { stream.getTracks().forEach((t) => t.stop()); return; }
       streamRef.current = stream;
       if (localV.current) localV.current.srcObject = stream;
@@ -120,7 +112,8 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
         stats: setStats,
         remoteStream: (s) => {
           if (remoteV.current && remoteV.current.srcObject !== s) remoteV.current.srcObject = s;
-          setHasRemote(!!s);
+          setHasRemote(!!s && s.getTracks().length > 0);
+          setRemoteHasVideo(!!s && s.getVideoTracks().some((t) => t.readyState === 'live' && !t.muted));
         },
         caption: (c) => {
           if (!c.text) {
@@ -155,8 +148,25 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
 
   // kirim status perangkat ke lawan bicara
   useEffect(() => {
-    callRef.current?.sendState({ mic, cam, listening: listening && mic, signing });
-  }, [mic, cam, listening, signing, status]);
+    const s = streamRef.current;
+    callRef.current?.sendState({
+      mic, cam, listening: listening && mic, signing,
+      hasVideo: !!s && s.getVideoTracks().length > 0, hasAudio: !!s && s.getAudioTracks().length > 0,
+    });
+  }, [mic, cam, listening, signing, status, mediaIssue]);
+
+  // coba buka lagi kamera/mic yang tadi gagal, lalu kirim ke panggilan tanpa memutusnya
+  const retryMedia = async () => {
+    const s = streamRef.current;
+    if (!s) return;
+    const want = { video: !s.getVideoTracks().length, audio: !s.getAudioTracks().length };
+    const { stream: got, issue } = await acquireMedia(want);
+    for (const t of got.getTracks()) { s.addTrack(t); callRef.current?.addLocalTrack(t); }
+    if (localV.current) { localV.current.srcObject = null; localV.current.srcObject = s; }
+    const next = { video: want.video ? issue.video : undefined, audio: want.audio ? issue.audio : undefined };
+    setMediaIssue(next);
+    toast(next.video || next.audio ? mediaIssueText(next) : 'Kamera & mikrofon sudah aktif.');
+  };
 
   // ---- Tuli: kamus + pengenal isyarat ----
   useEffect(() => {
@@ -256,11 +266,27 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
         </div>
 
         <video ref={remoteV} className={`remote ${hasRemote ? '' : 'hidden'}`} autoPlay playsInline />
+        {peer && hasRemote && (!remoteHasVideo || peerState.cam === false) && (
+          <div className="waiting no-video">
+            <div className="avatar" aria-hidden="true">{peer.name.slice(0, 1).toUpperCase()}</div>
+            <h2>{peer.name}</h2>
+            <p>{peerState.hasVideo === false ? 'Kamera lawan bicara tidak aktif atau tidak diizinkan di perangkatnya.' : peerState.cam === false ? 'Lawan bicara mematikan kameranya.' : 'Menunggu video…'}</p>
+          </div>
+        )}
         {!hasRemote && (
           <div className="waiting">
             {status === 'full' ? (
               <><h2>Ruang sudah penuh</h2><p>Satu ruang hanya untuk dua orang. Buat ruang baru dari beranda.</p>
                 <button className="btn primary" onClick={() => navigate('/')}>Ke beranda</button></>
+            ) : peer && status === 'connected' ? (
+              <>
+                <div className="avatar" aria-hidden="true">{peer.name.slice(0, 1).toUpperCase()}</div>
+                <h2>Terhubung dengan {peer.name}</h2>
+                <p>{peerState.hasVideo === false && peerState.hasAudio === false
+                  ? 'Kamera dan mikrofon lawan bicara tidak aktif. Minta dia mengizinkan akses kamera & mikrofon di browser, atau menutup aplikasi lain yang memakai kamera (Zoom, Meet, dll.), lalu tekan "Coba lagi" di layarnya.'
+                  : 'Menunggu video dan suara dari lawan bicara…'}</p>
+                <p className="muted small">Kalian tetap bisa mengobrol lewat teks di panel kanan.</p>
+              </>
             ) : peer ? (
               <><div className="spinner" aria-hidden="true" /><h2>Menyambungkan dengan {peer.name}…</h2></>
             ) : (
@@ -324,6 +350,12 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
       </section>
 
       <aside className="panel">
+        {(mediaIssue.video || mediaIssue.audio) && (
+          <div className="psec media-issue" role="alert">
+            <p><b>{mediaIssueText(mediaIssue)}</b></p>
+            <button className="btn sm" onClick={retryMedia}>Coba lagi</button>
+          </div>
+        )}
         {isTuli ? (
           <>
             <div className="psec">
@@ -422,4 +454,46 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
       <div className="toast-live" role="status" aria-live="polite">{notice && <div className="toast">{notice}</div>}</div>
     </div>
   );
+}
+
+// ---------- kamera & mikrofon ----------
+interface MediaIssue { video?: string; audio?: string }
+
+const VIDEO_C: MediaTrackConstraints = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 }, facingMode: 'user' };
+const AUDIO_C: MediaTrackConstraints = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+
+/** Minta kamera & mic sekaligus; jika gagal, minta satu per satu agar yang berhasil tetap terpakai. */
+async function acquireMedia(want = { video: true, audio: true }): Promise<{ stream: MediaStream; issue: MediaIssue }> {
+  const md = navigator.mediaDevices;
+  if (!md?.getUserMedia) return { stream: new MediaStream(), issue: { video: 'unsupported', audio: 'unsupported' } };
+  try {
+    return { stream: await md.getUserMedia({ video: want.video && VIDEO_C, audio: want.audio && AUDIO_C }), issue: {} };
+  } catch { /* coba terpisah */ }
+  const stream = new MediaStream();
+  const issue: MediaIssue = {};
+  for (const kind of ['video', 'audio'] as const) {
+    if (!want[kind]) continue;
+    try {
+      const s = await md.getUserMedia(kind === 'video' ? { video: VIDEO_C } : { audio: AUDIO_C });
+      s.getTracks().forEach((t) => stream.addTrack(t));
+    } catch (e: any) {
+      if (kind === 'video') {
+        try { (await md.getUserMedia({ video: true })).getTracks().forEach((t) => stream.addTrack(t)); continue; } catch { /* */ }
+      }
+      issue[kind] = e?.name || 'Error';
+    }
+  }
+  return { stream, issue };
+}
+
+function mediaIssueText(i: MediaIssue): string {
+  const why = (n?: string) =>
+    n === 'NotAllowedError' ? 'izin ditolak di browser'
+      : n === 'NotReadableError' || n === 'AbortError' ? 'sedang dipakai aplikasi lain'
+        : n === 'NotFoundError' || n === 'OverconstrainedError' ? 'perangkat tidak ditemukan'
+          : n === 'unsupported' ? 'browser tidak mendukung' : 'tidak bisa dibuka';
+  const parts: string[] = [];
+  if (i.video) parts.push(`Kamera ${why(i.video)}`);
+  if (i.audio) parts.push(`mikrofon ${why(i.audio)}`);
+  return parts.length ? `${parts.join(', ')}. Lawan bicara tidak akan ${i.video ? 'melihat' : 'mendengar'}mu sampai masalah ini beres.` : '';
 }

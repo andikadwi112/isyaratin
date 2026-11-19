@@ -106,7 +106,7 @@ export function frameDist(a: Feat, b: Feat, useVel: boolean): number {
 const present = (f: Feat) => !!(f.l || f.r);
 
 /** Resample berdasarkan waktu ke laju DYN_FPS (supaya template & input sebanding). */
-function resampleByTime(frames: Frame[], fps = DYN_FPS): Frame[] {
+export function resampleByTime(frames: Frame[], fps = DYN_FPS): Frame[] {
   if (!frames.length) return frames;
   const hasT = frames.every((f) => typeof f.t === 'number');
   const ts = frames.map((f, i) => (hasT ? (f.t as number) : i * 33.33));
@@ -135,7 +135,7 @@ export function trimFrames(frames: Frame[]): Frame[] {
   return frames.slice(a, b + 1);
 }
 
-function dtwCost(A: Feat[], B: Feat[]): number {
+export function dtwCost(A: Feat[], B: Feat[]): number {
   const n = A.length, m = B.length;
   let prev = new Float64Array(m + 1).fill(Infinity);
   let prevL = new Float64Array(m + 1);
