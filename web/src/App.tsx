@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react';
 import { usePath, Link, navigate } from './router';
 import { Home } from './pages/Home';
+import { NotFound } from './pages/NotFound';
 import { api, setMe, useMe } from './lib/api';
 
 const Room = lazy(() => import('./pages/Room').then((m) => ({ default: m.Room })));
@@ -13,13 +14,15 @@ export function App() {
   const path = usePath();
   const me = useMe();
   const room = path.match(/^\/r\/([a-z0-9]{3}-[a-z0-9]{3}-[a-z0-9]{3})\/?$/i);
+  const p = path.replace(/\/+$/, '') || '/';
   let page;
   if (room) page = <Room code={room[1].toLowerCase()} />;
-  else if (path.startsWith('/rekam')) page = <Recorder />;
-  else if (path.startsWith('/kamus')) page = <Dictionary />;
-  else if (path.startsWith('/masuk')) page = <Login />;
-  else if (path.startsWith('/admin')) page = <Admin />;
-  else page = <Home />;
+  else if (p === '/rekam') page = <Recorder />;
+  else if (p === '/kamus') page = <Dictionary />;
+  else if (p === '/masuk') page = <Login />;
+  else if (p === '/admin') page = <Admin />;
+  else if (p === '/') page = <Home />;
+  else page = <NotFound room={p.startsWith('/r/')} />;
 
   const nav = (href: string, label: string, extra = '') => (
     <Link href={href} className={`${path.startsWith(href) ? 'active' : ''} ${extra}`.trim()} aria-current={path.startsWith(href) ? 'page' : undefined}>{label}</Link>

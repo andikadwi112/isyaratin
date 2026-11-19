@@ -249,7 +249,7 @@ async function handle(req, res) {
     if (!label) throw new HttpError(400, 'Label wajib diisi');
     const frames = cleanFrames(body.frames);
     if (!frames) throw new HttpError(400, 'Data rekaman tidak valid');
-    const id = db.addSample({ label, kind, frames, recorder: u.name });
+    const id = db.addSample({ label, kind, frames, recorder: u.name, recorderId: u.id });
     log('sample+', id, label, kind, frames.length, u.username);
     return send(res, 201, { id, version: db.version() });
   }
@@ -258,7 +258,7 @@ async function handle(req, res) {
     const s = db.sampleMeta(Number(mm[1]));
     if (!s) throw new HttpError(404, 'Contoh tidak ditemukan');
     // anggota tim hanya boleh menghapus rekamannya sendiri; admin boleh semua
-    if (u.role !== 'admin' && s.recorder !== u.name) throw new HttpError(403, 'Hanya bisa menghapus rekaman sendiri');
+    if (u.role !== 'admin' && s.recorder_id !== u.id) throw new HttpError(403, 'Hanya bisa menghapus rekaman sendiri');
     db.deleteSample(s.id);
     return send(res, 200, { version: db.version() });
   }
@@ -377,6 +377,7 @@ const rooms = new Map();
 const callIds = new Map(); // code -> id log panggilan
 const ROOM_RE = /^[a-z0-9]{3}-[a-z0-9]{3}-[a-z0-9]{3}$/;
 const RELAY = new Set(['signal', 'caption', 'state']);
+const GHOST_MS = 8000; // masa tenggang peserta yang terputus tanpa "Akhiri" (mis. HP pindah jaringan)
 const MSG_RATE = 60;   // pesan per detik (rata-rata) per koneksi
 const MSG_BURST = 200;
 
@@ -412,6 +413,8 @@ function endCall(code) {
 }
 
 function leave(ws) {
+  clearTimeout(ws.ghostTimer);
+  ws.ghost = false;
   const room = ws.room && rooms.get(ws.room);
   if (!room) { ws.room = null; return; }
   room.delete(ws.id);
@@ -445,8 +448,13 @@ function onMessage(ws, raw) {
     const stale = clientId ? [...room.values()].find((o) => o.clientId === clientId) : null;
     if (stale) {
       room.delete(stale.id);
+      clearTimeout(stale.ghostTimer);
       stale.room = null; // supaya 'close' soket lama tidak mengirim peer-left
-      stale.terminate();
+      if (!stale.ghost) {
+        // soket lama masih hidup (mis. tab duplikat): beri tahu agar berhenti menyambung ulang
+        sendWs(stale, { type: 'replaced' });
+        setTimeout(() => stale.terminate(), 200);
+      }
     }
     if (room.size >= 2) return sendWs(ws, { type: 'room-full' });
 
@@ -466,6 +474,11 @@ function onMessage(ws, raw) {
     const polite = resume ? !!stale.polite : peers.length > 0;
     ws.polite = polite;
     sendWs(ws, { type: 'joined', id: ws.id, peers, polite, resumed: resume, iceServers: turnCredentials() });
+    // pesan yang tiba selama terputus: kirim sekarang (sinyal WebRTC hanya bila koneksi media dipertahankan)
+    if (stale?.buffer?.length) {
+      for (const m of stale.buffer) if (resume || m.type !== 'signal') ws.send(m.raw);
+      stale.buffer = [];
+    }
     for (const other of room.values()) {
       if (other === ws) continue;
       if (resume) sendWs(other, { type: 'peer-resumed', peer: ws.info });
@@ -486,14 +499,21 @@ function onMessage(ws, raw) {
     }
     return;
   }
-  if (msg.type === 'leave') return leave(ws);
+  if (msg.type === 'leave') { ws.leftCleanly = true; return leave(ws); }
   if (msg.type === 'ping') return sendWs(ws, { type: 'pong', t: Number(msg.t) || 0 });
 
   if (RELAY.has(msg.type) && ws.room) {
     const room = rooms.get(ws.room);
     if (!room) return;
     const out = JSON.stringify({ ...msg, from: ws.id });
-    for (const other of room.values()) if (other !== ws && other.readyState === 1) other.send(out);
+    for (const other of room.values()) {
+      if (other === ws) continue;
+      if (other.readyState === 1) other.send(out);
+      else if (other.ghost && (msg.type === 'signal' || msg.type === 'state' || (msg.type === 'caption' && msg.final))) {
+        (other.buffer ??= []).push({ type: msg.type, raw: out });
+        if (other.buffer.length > 200) other.buffer.shift();
+      }
+    }
   }
 }
 
@@ -506,7 +526,14 @@ wss.on('connection', (ws) => {
   ws.on('message', (raw) => {
     try { onMessage(ws, raw); } catch (e) { log('ws message', e); }
   });
-  ws.on('close', () => { try { leave(ws); } catch (e) { log('leave', e); } });
+  ws.on('close', () => {
+    try {
+      if (!ws.room || ws.leftCleanly || shuttingDown) return leave(ws);
+      // terputus tanpa "Akhiri": tahan sebentar, mungkin segera tersambung lagi (resume)
+      ws.ghost = true;
+      ws.ghostTimer = setTimeout(() => { try { leave(ws); } catch (e) { log('leave', e); } }, GHOST_MS);
+    } catch (e) { log('leave', e); }
+  });
   ws.on('error', () => { /* 'close' menyusul */ });
 });
 
@@ -520,7 +547,9 @@ const hb = setInterval(() => {
 
 server.listen(PORT, HOST, () => log(`isyaratin server di http://${HOST}:${PORT} (TURN ${TURN_SECRET ? 'aktif' : 'nonaktif'})`));
 
+let shuttingDown = false;
 function shutdown() {
+  shuttingDown = true;
   log('shutdown');
   clearInterval(hb);
   for (const code of [...callIds.keys()]) endCall(code);

@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HandCanvas, type HandCanvasHandle } from '../components/HandCanvas';
 import { LoopPreview } from '../components/LoopPreview';
+import { Modal } from '../components/Modal';
 import { Icon } from '../components/Icons';
 import { HandTracker, type Frame } from '../lib/hands';
 import { Recognizer, trimFrames, type Sample } from '../lib/recognizer';
@@ -22,10 +23,10 @@ export function Recorder() {
       </main>
     );
   }
-  return <Studio name={me.name} />;
+  return <Studio name={me.name} userId={me.id} isAdmin={me.role === 'admin'} />;
 }
 
-function Studio({ name }: { name: string }) {
+function Studio({ name, userId, isAdmin }: { name: string; userId: number; isAdmin: boolean }) {
   const video = useRef<HTMLVideoElement>(null);
   const overlay = useRef<HandCanvasHandle>(null);
   const buf = useRef<Frame[] | null>(null);
@@ -88,18 +89,21 @@ function Studio({ name }: { name: string }) {
           if (ev) setEvents((xs) => [{ ...ev, at: Date.now() }, ...xs].slice(0, 12));
         }
       });
-      await tracker.start();
-      setReady(true);
+      try { await tracker.start(); setReady(true); }
+      catch { setCamErr('Pendeteksi tangan gagal dimuat. Muat ulang halaman, atau coba browser Chrome/Edge terbaru.'); }
     })();
     const iv = window.setInterval(() => { if (tabRef.current === 'uji') setLive({ ...recognizer.live }); }, 150);
     return () => { cancelled = true; tracker?.stop(); stream?.getTracks().forEach((t) => t.stop()); clearInterval(iv); };
   }, [recognizer]);
 
+  const kindTouched = useRef(false); // jenis yang dipilih manual tidak ditimpa saat mengetik label
   const pickLabel = (l: string, k?: 'static' | 'dynamic') => {
     setLabel(l);
-    setKind(k ?? (l.length === 1 ? 'static' : 'dynamic'));
+    if (k) { setKind(k); kindTouched.current = false; }
+    else if (!kindTouched.current) setKind(l.length === 1 ? 'static' : 'dynamic');
     setMsg('');
   };
+  const chooseKind = (k: 'static' | 'dynamic') => { setKind(k); kindTouched.current = true; };
 
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -112,6 +116,7 @@ function Studio({ name }: { name: string }) {
     recStart.current = performance.now();
     buf.current = [];
     await sleep(kind === 'static' ? 1200 : duration);
+    if (abort.current) { buf.current = null; return null; } // dihentikan di tengah rekaman: jangan disimpan
     if (!buf.current) return null; // dibatalkan
     const frames = trimFrames(buf.current);
     buf.current = null;
@@ -167,6 +172,9 @@ function Studio({ name }: { name: string }) {
   }, [signs]);
 
   const openInspect = async (l: string) => {
+    try { await openInspectInner(l); } catch (e: any) { setMsg(`Gagal membuka contoh: ${e.message}`); }
+  };
+  const openInspectInner = async (l: string) => {
     const r = await api.samplesFor(l);
     setInspect({ label: l, samples: r.samples });
   };
@@ -205,10 +213,10 @@ function Studio({ name }: { name: string }) {
               </div>
             </div>
             <div className="seg">
-              <button className={kind === 'static' ? 'on' : ''} onClick={() => setKind('static')} disabled={busy}>
+              <button className={kind === 'static' ? 'on' : ''} onClick={() => chooseKind('static')} disabled={busy}>
                 <b>Statis</b><small>pose diam, mis. abjad jari</small>
               </button>
-              <button className={kind === 'dynamic' ? 'on' : ''} onClick={() => setKind('dynamic')} disabled={busy}>
+              <button className={kind === 'dynamic' ? 'on' : ''} onClick={() => chooseKind('dynamic')} disabled={busy}>
                 <b>Dinamis</b><small>kata dengan gerakan</small>
               </button>
             </div>
@@ -255,8 +263,8 @@ function Studio({ name }: { name: string }) {
         ) : (
           <div className="box rec-form">
             <h2 className="ph">Uji pengenalan ({signs.length} isyarat tersimpan)</h2>
-            <div className="guess"><span>Pose terdekat: <b>{live.staticBest?.label.toUpperCase() ?? '-'}</b> <small className="muted">jarak {live.staticBest?.dist.toFixed(3) ?? '-'} / ambang {recognizer.thrStatic.toFixed(3)}</small></span></div>
-            <div className="guess"><span>Gerakan terdekat: <b>{live.dynBest?.label ?? '-'}</b> <small className="muted">biaya {live.dynBest?.cost.toFixed(3) ?? '-'} / ambang {recognizer.thrDyn.toFixed(3)}</small></span></div>
+            <div className="guess"><span>Pose terdekat: <b>{live.staticBest?.label.toUpperCase() ?? '-'}</b> <small className="muted">jarak {live.staticBest?.dist.toFixed(3) ?? '-'} / ambang {live.staticBest?.thr.toFixed(3) ?? (recognizer.thrStatic * recognizer.sensitivity).toFixed(3)}</small></span></div>
+            <div className="guess"><span>Gerakan terdekat: <b>{live.dynBest?.label ?? '-'}</b> <small className="muted">biaya {live.dynBest?.cost.toFixed(3) ?? '-'} / ambang {live.dynBest?.thr.toFixed(3) ?? '-'}</small></span></div>
             <div className="hold wide"><i style={{ width: `${live.holdProgress * 100}%` }} /></div>
             <div className="events">
               {events.length === 0 && <p className="muted small">Peragakan isyarat yang sudah direkam. Hasilnya muncul di sini.</p>}
@@ -309,29 +317,28 @@ function Studio({ name }: { name: string }) {
       </aside>
 
       {inspect && (
-        <div className="modal" onClick={() => setInspect(null)} onKeyDown={(e) => e.key === 'Escape' && setInspect(null)}>
-          <div className="box modal-card" role="dialog" aria-modal="true" aria-label={`Contoh ${inspect.label}`} onClick={(e) => e.stopPropagation()}>
+        <Modal label={`Contoh ${inspect.label}`} onClose={() => setInspect(null)}>
             <h3>“{inspect.label}” · {inspect.samples.length} contoh</h3>
             <div className="sample-grid">
               {inspect.samples.map((s) => (
                 <div key={s.id} className="sample">
                   <LoopPreview frames={s.frames} className="sample-canvas" />
                   <small>#{s.id} {s.recorder ?? ''}</small>
-                  <button className="icon-btn danger" title="Hapus contoh" onClick={async () => {
+                  {(isAdmin || (s as any).recorder_id === userId) && <button className="icon-btn danger" title="Hapus contoh" aria-label={`Hapus contoh #${s.id}`} onClick={async () => {
+                    if (!confirm(`Hapus contoh #${s.id} dari "${inspect.label}"? Tindakan ini tidak bisa dibatalkan.`)) return;
                     try {
                       await api.deleteSample(s.id);
                       setInspect((cur) => cur && { ...cur, samples: cur.samples.filter((x) => x.id !== s.id) });
                       refresh();
-                    } catch (e: any) { alert(e.message); }
-                  }}><Icon name="trash" size={14} /></button>
+                    } catch (e: any) { setMsg(`Gagal menghapus: ${e.message}`); }
+                  }}><Icon name="trash" size={14} /></button>}
                 </div>
               ))}
             </div>
             <div className="row">
               <button className="btn sm" onClick={() => setInspect(null)}>Tutup</button>
             </div>
-          </div>
-        </div>
+        </Modal>
       )}
     </main>
   );

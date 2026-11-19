@@ -13,6 +13,20 @@ let loader: Promise<HandLandmarker> | null = null;
 // MediaPipe mewajibkan timestamp naik terus untuk SATU instance landmarker yang dipakai bersama
 let lastTs = -1;
 
+/** Bangun ulang pendeteksi dengan CPU (dipakai jika GPU bermasalah di tengah jalan). */
+export function reloadHandLandmarkerCPU(): Promise<HandLandmarker> {
+  loader = (async () => {
+    const files = await FilesetResolver.forVisionTasks('/mediapipe/wasm');
+    return HandLandmarker.createFromOptions(files, {
+      baseOptions: { modelAssetPath: '/models/hand_landmarker.task', delegate: 'CPU' },
+      runningMode: 'VIDEO', numHands: 2,
+      minHandDetectionConfidence: 0.6, minHandPresenceConfidence: 0.6, minTrackingConfidence: 0.5,
+    });
+  })();
+  loader.catch(() => { loader = null; });
+  return loader;
+}
+
 export function loadHandLandmarker(): Promise<HandLandmarker> {
   if (!loader) {
     loader = (async () => {
@@ -67,8 +81,11 @@ export class HandTracker {
     private maxFps = 30,
   ) {}
 
+  private errors = 0;
+  onFatal?: (e: unknown) => void;
+
   async start() {
-    const lm = await loadHandLandmarker();
+    let lm = await loadHandLandmarker();
     if (this.stopped) return; // dihentikan saat model masih dimuat
     this.running = true;
     const v = this.video as HTMLVideoElement & { requestVideoFrameCallback?: (cb: () => void) => number };
@@ -83,7 +100,17 @@ export class HandTracker {
           const f = resultToFrame(lm.detectForVideo(v, ts), v.videoWidth / v.videoHeight);
           f.t = now;
           this.onFrame(f);
-        } catch (e) { console.warn(e); }
+          this.errors = 0;
+        } catch (e) {
+          console.warn(e);
+          // GPU/WebGL bermasalah terus-menerus → pindah ke CPU sekali; jika tetap gagal, laporkan
+          if (++this.errors === 5) {
+            this.running = false;
+            reloadHandLandmarkerCPU().then((cpu) => { lm = cpu; this.errors = 0; if (!this.stopped) { this.running = true; tick(); } })
+              .catch((err) => this.onFatal?.(err));
+            return;
+          }
+        }
         this.fpsCount++;
         if (now - this.fpsT > 1000) { this.fps = this.fpsCount; this.fpsCount = 0; this.fpsT = now; }
       }

@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { api, setMe } from '../lib/api';
+import { useEffect, useState } from 'react';
+import { api, setMe, useMe } from '../lib/api';
 import { navigate } from '../router';
 
 export function Login() {
@@ -7,7 +7,9 @@ export function Login() {
   const [password, setPassword] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
-  const next = new URLSearchParams(location.search).get('ke') || '/rekam';
+  const next = safeNext(new URLSearchParams(location.search).get('ke'));
+  const me = useMe();
+  useEffect(() => { if (me) navigate(next, true); }, [me, next]);
 
   return (
     <main className="page narrow">
@@ -21,7 +23,7 @@ export function Login() {
           try {
             const { user } = await api.login(username, password);
             setMe(user);
-            navigate(/^\/(?!\/)/.test(next) ? next : '/rekam', true);
+            navigate(next, true);
           } catch (e: any) { setErr(e.message); setBusy(false); }
         }}
       >
@@ -38,4 +40,13 @@ export function Login() {
       </form>
     </main>
   );
+}
+
+/** hanya izinkan tujuan di situs ini sendiri */
+function safeNext(v: string | null): string {
+  if (!v) return '/rekam';
+  try {
+    const u = new URL(v, location.origin);
+    return u.origin === location.origin ? u.pathname + u.search + u.hash : '/rekam';
+  } catch { return '/rekam'; }
 }

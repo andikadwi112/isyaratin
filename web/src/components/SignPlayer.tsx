@@ -64,7 +64,12 @@ export const SignPlayer = forwardRef<SignPlayerHandle, { samples: Sample[]; clas
     onIdleRef.current = onIdle;
 
     useImperativeHandle(ref, () => ({
-      enqueue(text) { queue.current.push(...buildItems(text, dictRef.current)); setPending(queue.current.length); },
+      enqueue(text) {
+        queue.current.push(...buildItems(text, dictRef.current));
+        // terlalu jauh tertinggal dari percakapan: buang antrean lama, utamakan ucapan terbaru
+        if (queue.current.length > 80) queue.current = queue.current.slice(-40);
+        setPending(queue.current.length);
+      },
       clear() { queue.current = []; setPending(0); },
     }), []);
 

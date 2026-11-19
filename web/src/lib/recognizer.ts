@@ -199,6 +199,8 @@ class SpringTemplate {
     if (!Number.isFinite(this.D[m]) || span < Math.max(3, len * 0.45) || span > len * 2.5) return Infinity;
     return this.D[m] / span;
   }
+  /** indeks frame input tempat kecocokan terakhir dimulai */
+  get matchStart() { return this.S[this.seq.length]; }
 }
 
 export interface RecognizerLive {
@@ -236,6 +238,17 @@ export class Recognizer {
   live: RecognizerLive = { hands: false, moving: false, staticBest: null, dynBest: null, holdProgress: 0 };
 
   static readonly HOLD_FRAMES = 9;
+  /** isyarat kata harus menempuh gerak pergelangan minimal ini (dalam satuan ukuran tangan) */
+  static MIN_WORD_MOVE = Number((globalThis as any).__MIN_MOVE ?? 1.2);
+  static DYN_THR_CAP = Number((globalThis as any).__DYN_CAP ?? 1.2);
+  private cum = new Float64Array(1024); // jarak tempuh pergelangan kumulatif per frame 15fps (ring buffer)
+  private prevW: { l: [number, number, number] | null; r: [number, number, number] | null } = { l: null, r: null };
+  private prevT = 0;
+  private absentRun = 0;
+  private lastWord = '';
+  private lastWordT = -1e9;
+  private postWord = false;
+  private recentMove = 0; // jarak tempuh pergelangan ±0,5 detik terakhir
 
   load(input: Sample[], mirror = true) {
     this.staticPts = [];
@@ -295,10 +308,10 @@ export class Recognizer {
         if (Number.isFinite(c)) costs.push(c);
       }
       const p = percentile(costs, 0.8);
-      if (Number.isFinite(p)) { this.thrDynByLabel.set(label, Math.min(1.2, Math.max(0.15, p * Recognizer.DYN_THR_MULT))); all.push(p); }
+      if (Number.isFinite(p)) { this.thrDynByLabel.set(label, Math.min(Recognizer.DYN_THR_CAP, Math.max(0.15, p * Recognizer.DYN_THR_MULT))); all.push(p); }
     }
     const pd = percentile(all, 0.5);
-    this.thrDyn = Number.isFinite(pd) ? Math.min(1.2, Math.max(0.15, pd * Recognizer.DYN_THR_MULT)) : 0.3;
+    this.thrDyn = Number.isFinite(pd) ? Math.min(Recognizer.DYN_THR_CAP, Math.max(0.15, pd * Recognizer.DYN_THR_MULT)) : 0.3;
   }
 
   resetState() {
@@ -306,6 +319,8 @@ export class Recognizer {
     for (const t of this.templates) t.reset();
     this.stableLabel = ''; this.stableCount = 0; this.lastEmitted = ''; this.cand = null;
     this.lastDynT = 0; this.dynIdx = 0; this.cooldownUntil = 0;
+    this.releaseCount = 0; this.cum.fill(0); this.prevW = { l: null, r: null }; this.prevT = 0;
+    this.absentRun = 0; this.lastWord = ''; this.lastWordT = -1e9; this.postWord = false; this.recentMove = 0;
   }
 
   get ready() { return this.staticPts.length > 0 || this.templates.length > 0; }
@@ -334,11 +349,18 @@ export class Recognizer {
 
   /** Proses satu frame kamera. Mengembalikan event jika ada isyarat yang dikenali. */
   push(frame: Frame, t: number): RecognizerEvent | null {
+    // jeda panjang (tab tersembunyi, kamera mati-nyala): mulai bersih agar potongan lama tidak tersambung
+    if (this.prevT && (t - this.prevT > 600 || t < this.prevT)) this.resetState();
+    this.prevT = t;
     const x = this.fz.push(frame, t);
     const hands = present(x);
     const moving = x.speed > STILL;
     this.live.hands = hands;
     this.live.moving = moving;
+    this.absentRun = hands ? 0 : this.absentRun + 1;
+    // tangan benar-benar turun → boleh mengulang huruf/kata yang sama
+    if (this.absentRun >= 5) { this.lastEmitted = ''; this.postWord = false; this.lastWord = ''; }
+    if (this.postWord && t - this.lastWordT > 2500) { this.postWord = false; this.lastWord = ''; }
     let event: RecognizerEvent | null = null;
 
     // --- dinamis (diambil sampel 15 fps) ---
@@ -346,23 +368,41 @@ export class Recognizer {
       this.lastDynT = t;
       const xd = this.dynFz.push(frame, t);
       const idx = this.dynIdx++;
-      const perLabel = new Map<string, number>();
+      // jarak tempuh pergelangan (satuan ukuran tangan), kumulatif
+      let step = 0;
+      for (const side of ['l', 'r'] as const) {
+        const h = xd[side], p = this.prevW[side];
+        if (h && p) step = Math.max(step, Math.hypot(h.wx - p[0], h.wy - p[1]) / ((h.size + p[2]) / 2));
+        this.prevW[side] = h ? [h.wx, h.wy, h.size] : null;
+      }
+      const N = this.cum.length;
+      this.cum[idx % N] = (idx ? this.cum[(idx - 1) % N] : 0) + Math.min(step, 2);
+      this.recentMove = this.cum[idx % N] - (idx >= 8 ? this.cum[(idx - 8) % N] : 0);
+      const perLabel = new Map<string, { c: number; start: number }>();
       for (const tp of this.templates) {
         const c = tp.step(xd, idx);
-        if (c < (perLabel.get(tp.label) ?? Infinity)) perLabel.set(tp.label, c);
+        if (c < (perLabel.get(tp.label)?.c ?? Infinity)) perLabel.set(tp.label, { c, start: tp.matchStart });
       }
-      const ranked = [...perLabel.entries()].sort((a, b) => a[1] - b[1]);
-      const [bl, bc] = ranked[0] ?? ['', Infinity];
+      const ranked = [...perLabel.entries()].sort((a, b) => a[1].c - b[1].c);
+      const [bl, best] = ranked[0] ?? ['', { c: Infinity, start: idx }];
+      const bc = best.c;
       const thr = (this.thrDynByLabel.get(bl) ?? this.thrDyn) * this.sensitivity;
-      const second = ranked[1]?.[1] ?? Infinity;
+      const second = ranked[1]?.[1].c ?? Infinity;
+      // gerak pergelangan selama rentang yang cocok: isyarat kata harus benar-benar bergerak
+      const s0 = Math.max(0, Math.min(idx, Math.round(best.start)));
+      const moved = idx - s0 < N ? this.cum[idx % N] - (s0 ? this.cum[(s0 - 1) % N] : 0) : Infinity;
       this.live.dynBest = Number.isFinite(bc) ? { label: bl, cost: bc, thr } : null;
-      const ok = hands && bc < thr && bc < second * Recognizer.DYN_MARGIN && t > this.cooldownUntil;
+      const ok = hands && bc < thr && bc < second * Recognizer.DYN_MARGIN && t > this.cooldownUntil
+        && moved >= Recognizer.MIN_WORD_MOVE && bl !== this.lastWord;
       if (ok) {
         if (!this.cand || bc < this.cand.cost) this.cand = { label: bl, cost: bc, age: 0 };
         else this.cand.age++;
       } else if (this.cand) this.cand.age = 99;
       if (this.cand && this.cand.age >= 2) {
         event = { kind: 'dynamic', label: this.cand.label, score: 1 - this.cand.cost / thr };
+        this.lastWord = this.cand.label;
+        this.lastWordT = t;
+        this.postWord = true; // pose akhir kata jangan dibaca sebagai huruf
         this.cand = null;
         this.cooldownUntil = t + 500;
         for (const tp of this.templates) tp.reset();
@@ -373,18 +413,22 @@ export class Recognizer {
 
     // --- statis (harus diam sebentar) ---
     if (!hands) {
-      this.live.staticBest = null; this.stableCount = 0; this.stableLabel = ''; this.lastEmitted = '';
+      this.live.staticBest = null; this.stableCount = 0; this.stableLabel = '';
       this.live.holdProgress = 0;
       return null;
     }
     const sb = this.classifyStatic(x);
     const thr = this.thrStatic * this.sensitivity;
     this.live.staticBest = sb ? { label: sb.label, dist: sb.dist, thr } : null;
-    const accepted = sb && sb.dist < thr && !moving && t > this.cooldownUntil ? sb.label : '';
+    // sedang membentuk kata? jangan keluarkan huruf dulu
+    // (hanya jika tangan baru saja bergerak: pose diam yang mirip awal sebuah kata tidak dihitung)
+    const wordForming = !!this.cand || (this.recentMove > 0.6 && !!this.live.dynBest && this.live.dynBest.cost < this.live.dynBest.thr);
+    const accepted = sb && sb.dist < thr && !moving && !wordForming && !this.postWord && t > this.cooldownUntil ? sb.label : '';
     if (accepted && accepted === this.stableLabel) this.stableCount++;
     else { this.stableLabel = accepted; this.stableCount = accepted ? 1 : 0; }
-    if (accepted !== this.lastEmitted) this.releaseCount++; else this.releaseCount = 0;
-    if (this.releaseCount > 4) this.lastEmitted = '';
+    // huruf sama boleh diulang hanya setelah tangan turun, atau setelah huruf LAIN stabil cukup lama
+    if (accepted && accepted !== this.lastEmitted) this.releaseCount++; else if (accepted) this.releaseCount = 0;
+    if (this.releaseCount > 10) this.lastEmitted = '';
 
     this.live.holdProgress = accepted && accepted !== this.lastEmitted ? Math.min(1, this.stableCount / Recognizer.HOLD_FRAMES) : 0;
     if (accepted && this.stableCount >= Recognizer.HOLD_FRAMES && accepted !== this.lastEmitted) {
@@ -421,7 +465,7 @@ export class SignComposer {
   tick(hands: boolean, t: number) {
     if (hands) { this.lastHands = t; return; }
     const idle = t - this.lastHands;
-    if (this.spelled && idle > 1000) { this.flushSpelled(); this.onChange(this.text, false); }
+    if (this.spelled && idle > 1500) { this.flushSpelled(); this.onChange(this.text, false); }
     if (this.autoSendMs > 0 && this.words.length && idle > this.autoSendMs) this.send();
   }
 

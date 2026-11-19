@@ -7,7 +7,7 @@ export interface Caption { id: string; text: string; final: boolean; source: 'sp
 export interface PeerState { mic?: boolean; cam?: boolean; listening?: boolean; signing?: boolean; hasVideo?: boolean; hasAudio?: boolean }
 export interface NetStats { type: 'p2p' | 'relay' | '?'; rttMs?: number; outKbps?: number; inKbps?: number; fps?: number; res?: string }
 
-export type CallStatus = 'connecting' | 'waiting' | 'calling' | 'connected' | 'reconnecting' | 'full' | 'closed';
+export type CallStatus = 'connecting' | 'waiting' | 'calling' | 'connected' | 'reconnecting' | 'full' | 'replaced' | 'closed';
 
 interface Handlers {
   status(s: CallStatus): void;
@@ -16,6 +16,8 @@ interface Handlers {
   caption(c: Caption): void;
   peerState(s: PeerState): void;
   stats(s: NetStats): void;
+  /** jalur sinyal (WebSocket) terputus/tersambung: teks & sinyal ditahan sementara lalu dikirim ulang */
+  signaling?(online: boolean): void;
 }
 
 const VIDEO_MAX_BITRATE = 1_800_000;
@@ -38,6 +40,9 @@ export class CallSession {
   private polite = false;
   private makingOffer = false;
   private ignoreOffer = false;
+  private settingAnswer = false; // isSettingRemoteAnswerPending (pola perfect negotiation resmi)
+  private sigChain: Promise<void> = Promise.resolve(); // pesan sinyal diproses BERURUTAN
+  private offerWatch = 0;
   private closed = false;
   private everJoined = false;
   private wsRetry = 0;
@@ -45,6 +50,9 @@ export class CallSession {
   private disconnectTimer = 0;
   private prevBytes = { out: 0, in: 0, t: 0 };
   private pendingCandidates: RTCIceCandidateInit[] = [];
+  /** pesan yang menunggu dikirim saat WebSocket putus (sinyal WebRTC, teks, status) */
+  private outbox: { msg: any; kind: 'signal' | 'caption' | 'state' }[] = [];
+  private graceTimer = 0;
   private readonly clientId: string;
   private readonly forceRelay = new URLSearchParams(location.search).has('relay');
   peer: PeerInfo | null = null;
@@ -69,7 +77,7 @@ export class CallSession {
     const ws = new WebSocket(`${proto}://${location.host}/ws`);
     this.ws = ws;
     ws.onopen = () => {
-      this.wsRetry = 0;
+      this.h.signaling?.(true);
       const alive = !!this.pc && ['connected', 'connecting', 'disconnected'].includes(this.pc.connectionState);
       ws.send(JSON.stringify({ type: 'join', room: this.room, clientId: this.clientId, resume: alive, ...this.me }));
     };
@@ -78,16 +86,31 @@ export class CallSession {
       try { msg = JSON.parse(e.data); } catch { return; }
       this.onWs(msg).catch((err) => console.warn('signal', err));
     };
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (this.closed || ws !== this.ws) return;
+      this.h.signaling?.(false);
+      if (ev.code === 1012) this.wsRetry = 0; // server restart: sambung lagi secepatnya
       // media P2P bisa tetap jalan walau signaling putus; status hanya berubah jika belum tersambung
       if (this.status !== 'connected') this.setStatus('reconnecting');
       setTimeout(() => this.connectWs(), Math.min(8000, 500 * 2 ** this.wsRetry++));
     };
   }
 
-  private sendWs(msg: unknown) {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
+  private sendWs(msg: any) {
+    if (this.ws?.readyState === WebSocket.OPEN) { this.ws.send(JSON.stringify(msg)); return true; }
+    const kind = msg?.type === 'signal' ? 'signal' : msg?.type === 'caption' ? 'caption' : msg?.type === 'state' ? 'state' : null;
+    if (!kind || this.closed) return false;
+    if (kind === 'state') this.outbox = this.outbox.filter((o) => o.kind !== 'state'); // cukup status terakhir
+    if (kind === 'caption' && !msg.final && msg.text) return false; // teks sementara tidak perlu diantre
+    this.outbox.push({ msg, kind });
+    if (this.outbox.length > 200) this.outbox.splice(0, this.outbox.length - 200);
+    return false;
+  }
+
+  /** kirim antrean setelah bergabung lagi; sinyal WebRTC hanya relevan jika koneksi lama dipertahankan */
+  private flushOutbox(keepSignals: boolean) {
+    const items = this.outbox.splice(0);
+    for (const o of items) if (o.kind !== 'signal' || keepSignals) this.sendWs(o.msg);
   }
 
   private async onWs(msg: any) {
@@ -96,21 +119,46 @@ export class CallSession {
         this.everJoined = true;
         this.polite = !!msg.polite;
         if (Array.isArray(msg.iceServers)) this.ice = msg.iceServers;
-        if (msg.resumed && this.pc) {
+        this.wsRetry = 0;
+        clearTimeout(this.graceTimer);
+        if (msg.resumed && this.pc && msg.peers.length) {
           // signaling tersambung lagi; koneksi media dipertahankan
-          if (msg.peers[0]) this.setPeer(msg.peers[0]);
-          if (this.pc.connectionState !== 'connected') this.pc.restartIce();
-          else this.setStatus('connected');
+          this.setPeer(msg.peers[0]);
+          this.flushOutbox(true);
+          const pc = this.pc;
+          if (pc.signalingState === 'have-local-offer' && pc.localDescription && !this.outbox.length) {
+            // offer yang mungkin hilang saat putus: kirim ulang
+            this.sendWs({ type: 'signal', description: pc.localDescription });
+          }
+          if (pc.connectionState !== 'connected' && pc.signalingState === 'stable') pc.restartIce();
+          else if (pc.connectionState === 'connected') this.setStatus('connected');
         } else if (msg.peers.length) {
+          this.flushOutbox(false);
           this.setPeer(msg.peers[0]);
           this.createPc();
+        } else if (this.pc && this.pc.connectionState === 'connected' && !msg.resumed) {
+          // mis. server baru restart: media masih jalan, beri waktu lawan bicara bergabung lagi
+          this.flushOutbox(false);
+          this.graceTimer = window.setTimeout(() => {
+            if (!this.peer || this.status !== 'connected') return;
+            this.closePc(); this.setPeer(null); this.setStatus('waiting');
+          }, 12_000);
         } else {
+          this.flushOutbox(false);
           this.closePc();
           this.setPeer(null);
           this.setStatus('waiting');
         }
         break;
+      case 'replaced':
+        // tab lain (mis. tab duplikat) memakai identitas yang sama: berhenti agar tidak saling tendang
+        this.closed = true;
+        this.closePc();
+        this.setStatus('replaced');
+        this.ws?.close();
+        break;
       case 'peer-joined':
+        clearTimeout(this.graceTimer);
         this.polite = false; // yang sudah ada di ruang selalu pihak "impolite"
         this.setPeer(msg.peer);
         this.createPc();
@@ -136,9 +184,11 @@ export class CallSession {
       case 'ice':
         if (Array.isArray(msg.iceServers)) this.ice = msg.iceServers;
         break;
-      case 'signal':
-        await this.onSignal(msg);
+      case 'signal': {
+        const pc = this.pc;
+        this.sigChain = this.sigChain.then(() => (pc === this.pc ? this.onSignal(msg) : undefined)).catch((e) => console.warn('signal', e));
         break;
+      }
       case 'caption':
         if (typeof msg.text !== 'string') return;
         this.h.caption({ id: String(msg.id), text: msg.text.slice(0, 2000), final: !!msg.final, source: msg.source, from: msg.from, at: Date.now() });
@@ -168,9 +218,13 @@ export class CallSession {
       if (track.kind === 'video') (track as any).contentHint = 'motion'; // isyarat = gerakan → utamakan kehalusan gerak
       pc.addTrack(track, this.local);
     }
-    // tetap siap MENERIMA video/suara lawan walau kamera/mic sendiri tidak tersedia
-    for (const kind of ['audio', 'video'] as const) {
-      if (!this.local.getTracks().some((t) => t.kind === kind)) pc.addTransceiver(kind, { direction: 'recvonly' });
+    // tetap siap MENERIMA video/suara lawan walau kamera/mic sendiri tidak tersedia.
+    // Hanya pihak "impolite" (yang sudah di ruang, pembuat offer) yang menambah slot ini; pihak polite
+    // otomatis menerima lewat m-line dari offer lawan, sehingga tidak ada slot yatim yang memicu offer kedua.
+    if (!this.polite) {
+      for (const kind of ['audio', 'video'] as const) {
+        if (!this.local.getTracks().some((t) => t.kind === kind)) pc.addTransceiver(kind, { direction: 'recvonly' });
+      }
     }
     this.preferCodecs(pc);
 
@@ -186,8 +240,10 @@ export class CallSession {
         this.makingOffer = true;
         await pc.setLocalDescription();
         this.sendWs({ type: 'signal', description: pc.localDescription });
+        this.watchOffer(pc);
       } catch (e) { console.warn(e); } finally { this.makingOffer = false; }
     };
+    pc.onsignalingstatechange = () => { if (pc.signalingState === 'stable') clearTimeout(this.offerWatch); };
     pc.onconnectionstatechange = () => {
       if (pc !== this.pc) return;
       const s = pc.connectionState;
@@ -210,6 +266,19 @@ export class CallSession {
         }, 300);
       }
     };
+  }
+
+  /** Offer yang tidak pernah dijawab (hilang di jalan) membuat koneksi tidak bisa negosiasi lagi:
+   *  setelah 6 dtk, batalkan (rollback) lalu negosiasi ulang. */
+  private watchOffer(pc: RTCPeerConnection) {
+    clearTimeout(this.offerWatch);
+    this.offerWatch = window.setTimeout(async () => {
+      if (pc !== this.pc || pc.signalingState !== 'have-local-offer') return;
+      try {
+        await pc.setLocalDescription({ type: 'rollback' });
+        pc.restartIce(); // memicu negotiationneeded → offer baru
+      } catch (e) { console.warn('rollback', e); }
+    }, 6000);
   }
 
   /** Utamakan VP9/VP8/H264 dgn urutan yang ramah CPU & kualitas; audio Opus. */
@@ -251,10 +320,13 @@ export class CallSession {
     if (!pc) return;
     try {
       if (description) {
-        const collision = description.type === 'offer' && (this.makingOffer || pc.signalingState !== 'stable');
+        // siap menerima offer jika tidak sedang membuat offer DAN (stabil ATAU sedang memasang jawaban)
+        const readyForOffer = !this.makingOffer && (pc.signalingState === 'stable' || this.settingAnswer);
+        const collision = description.type === 'offer' && !readyForOffer;
         this.ignoreOffer = !this.polite && collision;
         if (this.ignoreOffer) return;
-        await pc.setRemoteDescription(description);
+        this.settingAnswer = description.type === 'answer';
+        try { await pc.setRemoteDescription(description); } finally { this.settingAnswer = false; }
         for (const c of this.pendingCandidates.splice(0)) await pc.addIceCandidate(c).catch(() => {});
         if (description.type === 'offer') {
           await pc.setLocalDescription();
@@ -312,15 +384,18 @@ export class CallSession {
     this.prevBytes = { out: 0, in: 0, t: 0 };
     this.makingOffer = false;
     this.ignoreOffer = false;
+    this.settingAnswer = false;
+    clearTimeout(this.offerWatch);
     if (this.pc) {
-      this.pc.ontrack = this.pc.onicecandidate = this.pc.onnegotiationneeded = this.pc.onconnectionstatechange = null;
+      this.pc.ontrack = this.pc.onicecandidate = this.pc.onnegotiationneeded = this.pc.onconnectionstatechange = this.pc.onsignalingstatechange = null;
       this.pc.close();
       this.pc = null;
     }
     this.h.remoteStream(null);
   }
 
-  sendCaption(c: Omit<Caption, 'from' | 'at'>) { this.sendWs({ type: 'caption', ...c }); }
+  /** false = tertunda (jalur sinyal putus); akan dikirim otomatis setelah tersambung lagi */
+  sendCaption(c: Omit<Caption, 'from' | 'at'>) { return this.sendWs({ type: 'caption', ...c }); }
   /** Ganti peran tanpa memutus panggilan (juga dipakai saat menyambung ulang). */
   setRole(role: Role) { this.me = { ...this.me, role }; this.sendWs({ type: 'role', role }); }
   sendState(state: PeerState) { this.sendWs({ type: 'state', state }); }
@@ -328,15 +403,36 @@ export class CallSession {
   /** Pulihkan jalur media (dipakai saat video lawan berhenti padahal koneksi tampak tersambung). */
   restartIce() { if (this.pc && this.pc.connectionState !== 'closed') this.pc.restartIce(); }
 
-  /** Tambahkan track baru (mis. kamera/mic yang baru diizinkan) ke panggilan yang sedang berjalan. */
-  addLocalTrack(track: MediaStreamTrack) {
+  /**
+   * Pasang track baru (mis. kamera/mic yang baru diizinkan, atau pengganti track yang mati) ke panggilan.
+   * Memakai slot (transceiver) yang SUDAH dinegosiasikan untuk jenis itu bila ada. Mengembalikan true
+   * bila lawan bicara sudah menerima (arah kirim aktif) dalam 8 detik.
+   */
+  async addLocalTrack(track: MediaStreamTrack): Promise<boolean> {
     const pc = this.pc;
-    if (!pc) return;
+    if (!pc) return false;
     if (track.kind === 'video') (track as any).contentHint = 'motion';
-    // pakai transceiver 'recvonly' yang sudah ada agar tidak menambah m-line baru
-    const tr = pc.getTransceivers().find((t) => t.receiver.track.kind === track.kind && !t.sender.track);
-    if (tr) { tr.direction = 'sendrecv'; tr.sender.replaceTrack(track).catch((e) => console.warn(e)); }
-    else pc.addTrack(track, this.local);
+    const kind = track.kind;
+    const usable = (t: RTCRtpTransceiver) => !(t as any).stopped && t.receiver.track.kind === kind && t.currentDirection !== 'stopped';
+    const tr =
+      pc.getTransceivers().find((t) => usable(t) && t.mid != null && (!t.sender.track || t.sender.track.readyState === 'ended'))
+      ?? pc.getTransceivers().find((t) => usable(t) && (!t.sender.track || t.sender.track.readyState === 'ended'));
+    try {
+      if (tr) {
+        await tr.sender.replaceTrack(track);
+        if (tr.direction !== 'sendrecv') tr.direction = 'sendrecv'; // memicu negosiasi bila perlu
+      } else {
+        pc.addTrack(track, this.local);
+      }
+    } catch (e) { console.warn('addLocalTrack', e); return false; }
+    // tunggu sampai arah kirim aktif (negosiasi selesai)
+    for (let i = 0; i < 16; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      if (pc !== this.pc) return false;
+      const t = pc.getTransceivers().find((x) => x.sender.track === track);
+      if (t && pc.signalingState === 'stable' && (t.currentDirection === 'sendrecv' || t.currentDirection === 'sendonly')) return true;
+    }
+    return false;
   }
 
   /** Ganti kamera (mis. depan/belakang di HP) tanpa memutus panggilan. */
@@ -346,7 +442,8 @@ export class CallSession {
   }
 
   close() {
-    if (this.closed) return;
+    if (this.closed && this.status !== 'replaced' && this.status !== 'full') return;
+    clearTimeout(this.graceTimer);
     this.closed = true;
     this.sendWs({ type: 'leave' });
     this.closePc();

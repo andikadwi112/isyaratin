@@ -269,6 +269,27 @@ Keduanya cukup membuka browser, tanpa instal aplikasi.
  langkah DTW terbatas + ambang otomatis per kata.
  Kinerja: kamus 506 contoh dimuat 0,3 dtk; 1,7 ms per frame kamera.
 
+10c. AUDIT FUNGSIONAL (5 AUDITOR PARALEL, 19 NOV 2026)
+------------------------------------------------------
+ Lima area diuji dengan skenario nyata (browser otomatis, 2 peserta):
+ panggilan & koneksi, kamera/mic, suara->teks->isyarat, isyarat->teks,
+ halaman pendukung. Bug penting yang ditemukan & sudah diperbaiki:
+  - Kamera dari "Coba lagi" tidak sampai ke lawan (+-1 dari 5 kali): pesan
+    negosiasi WebRTC diproses tidak berurutan. Kini 6/6 berhasil.
+  - Teks ucapan tidak jalan sampai mic dimatikan-nyalakan (izin mic belum
+    selesai saat mulai). Kini mencoba ulang otomatis.
+  - Kalimat final hilang saat aplikasi sedang membacakan; kata terakhir
+    sebelum sesi berakhir tidak diterjemahkan.
+  - Pesan/teks hilang tanpa kabar saat sinyal putus sesaat. Kini ditahan &
+    dikirim ulang; server memberi masa tenggang 8 dtk agar video tidak putus.
+  - Tangan diam "mengucapkan" kata (35% kasus) -> kini 0%; huruf berulang
+    karena kamera kehilangan tangan sesaat -> kini 0%.
+  - Kamera/mic yang dicabut di tengah panggilan kini terdeteksi (banner).
+  - Tab duplikat saling tendang tanpa henti; ruang penuh tetap menyalakan
+    kamera; tautan undangan yang ditempel di beranda gagal; admin di HP
+    melebar; rekaman bisa dihapus anggota lain bernama sama (keamanan).
+ Semua perbaikan diuji ulang dengan tes otomatis (tests/e2e-*.mjs).
+
 11. KETERBATASAN (JUJUR UNTUK PRESENTASI)
 -----------------------------------------
  - Mengenali KATA PER KATA (kosakata terbatas), bukan kalimat isyarat yang

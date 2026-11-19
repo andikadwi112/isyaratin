@@ -19,9 +19,9 @@ export function Home() {
 
   const join = (e: React.FormEvent) => {
     e.preventDefault();
-    const c = code.trim().toLowerCase().replace(/^.*\/r\//, '').replace(/[^a-z0-9-]/g, '');
-    if (c.length < 3) { setErr('Kode ruang minimal 3 karakter.'); return; }
-    navigate(`/r/${c}`);
+    const target = parseInvite(code);
+    if (!target) { setErr('Kode ruang tidak valid. Bentuknya tiga kelompok huruf/angka, misalnya abc-def-ghi, atau tempel tautan undangan lengkap.'); return; }
+    navigate(target);
   };
 
   return (
@@ -90,4 +90,21 @@ export function Home() {
       </section>
     </main>
   );
+}
+
+/** Terima kode (abc-def-ghi, "abc def ghi", abcdefghi) atau tautan undangan lengkap (mempertahankan ?peran=). */
+export function parseInvite(input: string): string | null {
+  const raw = input.trim();
+  if (!raw) return null;
+  let text = raw, query = '';
+  try {
+    if (/^https?:\/\//i.test(raw) || raw.includes('/r/')) {
+      const u = new URL(raw, location.origin);
+      text = u.pathname;
+      const peran = u.searchParams.get('peran');
+      if (peran) query = `?peran=${encodeURIComponent(peran)}`;
+    }
+  } catch { /* bukan URL */ }
+  const m = text.toLowerCase().replace(/^.*\/r\//, '').match(/([a-z0-9]{3})[\s-]?([a-z0-9]{3})[\s-]?([a-z0-9]{3})/);
+  return m ? `/r/${m[1]}-${m[2]}-${m[3]}${query}` : null;
 }

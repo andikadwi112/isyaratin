@@ -7,8 +7,23 @@ export interface User { id: number; username: string; name: string; role: 'admin
 
 async function j<T>(r: Response): Promise<T> {
   const body = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error(body.error || `HTTP ${r.status}`), { status: r.status });
+  if (!r.ok) {
+    if (r.status === 401 && me) setMe(null); // sesi berakhir (keluar di tab lain / akun dinonaktifkan)
+    const msg = body.error
+      || (r.status === 429 ? 'Terlalu banyak percobaan. Tunggu sebentar lalu coba lagi.'
+        : r.status === 413 ? 'Berkas terlalu besar.'
+          : r.status >= 500 ? 'Server sedang bermasalah. Coba lagi sebentar lagi.'
+            : `Permintaan gagal (kode ${r.status}).`);
+    throw Object.assign(new Error(msg), { status: r.status });
+  }
   return body as T;
+}
+
+/** fetch dengan pesan galat jaringan yang bisa dipahami */
+function fetch(input: string, init?: RequestInit) {
+  return window.fetch(input, init).catch(() => {
+    throw new Error('Tidak bisa terhubung ke server. Periksa koneksi internet lalu coba lagi.');
+  });
 }
 const json = (method: string, body?: unknown): RequestInit => ({
   method, headers: body === undefined ? {} : { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body),
@@ -59,7 +74,10 @@ export function useMe(): User | null | undefined {
   useEffect(() => {
     meListeners.add(setU);
     if (me === undefined) api.me().then(setMe).catch(() => setMe(null));
-    return () => { meListeners.delete(setU); };
+    // cek ulang sesi saat tab kembali aktif (mis. sudah keluar di tab lain)
+    const recheck = () => { if (document.visibilityState === 'visible' && me) api.me().then((u) => { if ((u?.id ?? null) !== (me?.id ?? null)) setMe(u); }).catch(() => {}); };
+    document.addEventListener('visibilitychange', recheck);
+    return () => { meListeners.delete(setU); document.removeEventListener('visibilitychange', recheck); };
   }, []);
   return u;
 }
@@ -69,6 +87,7 @@ let cache: { version: number; samples: Sample[] } | null = null;
 let etag = '';
 export async function loadSamples(): Promise<Sample[]> {
   const r = await fetch('/api/signs/data', { headers: etag ? { 'if-none-match': etag } : {} });
+  if (r.status === 304 && !cache) etag = '';
   if (r.status === 304 && cache) return cache.samples;
   const data = await j<{ version: number; samples: Sample[] }>(r);
   etag = r.headers.get('etag') || '';

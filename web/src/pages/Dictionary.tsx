@@ -11,7 +11,9 @@ export function Dictionary() {
   const [text, setText] = useState('halo nama saya rani');
   const player = useRef<SignPlayerHandle>(null);
 
-  useEffect(() => { loadSamples().then(setSamples).catch(() => setSamples([])); }, []);
+  const [loadErr, setLoadErr] = useState('');
+  const load = () => { setLoadErr(''); loadSamples().then(setSamples).catch((e) => setLoadErr(e.message)); };
+  useEffect(load, []);
 
   const entries = useMemo(() => {
     const m = new Map<string, Sample>();
@@ -28,7 +30,7 @@ export function Dictionary() {
           <h2>Coba ubah kalimat jadi isyarat</h2>
           <p>Seperti inilah ucapan tampil bagi pengguna yang berisyarat. Kata yang ada di kamus diperagakan. Kata lain dieja dengan abjad jari.</p>
           <form className="typebox" onSubmit={(e) => { e.preventDefault(); player.current?.clear(); player.current?.enqueue(text); }}>
-            <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Ketik kalimat…" />
+            <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Ketik kalimat…" aria-label="Kalimat untuk diperagakan" maxLength={300} />
             <button className="btn primary">Peragakan</button>
           </form>
         </div>
@@ -39,10 +41,13 @@ export function Dictionary() {
         <h2>Daftar isyarat BISINDO <small className="muted">({entries.length})</small></h2>
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Cari isyarat" className="search" aria-label="Cari isyarat" />
       </div>
-      {samples === null ? <div className="spinner" /> : entries.length === 0 ? (
+      {loadErr ? (
+        <div className="empty" role="alert"><p>Gagal memuat kamus: {loadErr}</p><button className="btn" onClick={load}>Coba lagi</button></div>
+      ) : samples === null ? <div className="spinner" aria-label="Memuat" /> : entries.length === 0 ? (
         <p className="empty">Kamus masih kosong. Isyarat akan muncul di sini setelah tim merekamnya di <Link href="/rekam">studio rekam</Link>.</p>
       ) : (
         <>
+        {shown.length === 0 && <p className="empty">Tidak ada isyarat “{q}”. Kata yang tidak ada di kamus akan dieja dengan abjad jari.</p>}
         <div className="dict-grid">
           {shown.map((s) => (
             <button key={s.label} className="dict-card" onClick={() => { player.current?.clear(); player.current?.enqueue(s.label); }}>

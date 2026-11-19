@@ -57,7 +57,7 @@ export function Room({ code }: { code: string }) {
 
 const STATUS_TEXT: Record<CallStatus, string> = {
   connecting: 'Menghubungkan…', waiting: 'Menunggu lawan bicara', calling: 'Menyambungkan panggilan…',
-  connected: 'Terhubung', reconnecting: 'Menyambung ulang…', full: 'Ruang penuh', closed: 'Panggilan berakhir',
+  connected: 'Terhubung', reconnecting: 'Menyambung ulang…', full: 'Ruang penuh', replaced: 'Dibuka di tab lain', closed: 'Panggilan berakhir',
 };
 
 function Call({ code, profile }: { code: string; profile: Profile }) {
@@ -82,7 +82,9 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
   const [mic, setMic] = useState(true);
   const [cam, setCam] = useState(true);
   const [lines, setLines] = useState<Line[]>([]);
-  const [overlayCap, setOverlayCap] = useState<{ text: string; final: boolean } | null>(null);
+  const [overlayCap, setOverlayCap] = useState<{ id: string; text: string; final: boolean } | null>(null);
+  const [sigOnline, setSigOnline] = useState(true);
+  const [micLive, setMicLive] = useState(false); // ada track mikrofon hidup & aktif
   const [notice, setNotice] = useState('');
   const [typed, setTyped] = useState('');
   const [panelOpen, setPanelOpen] = useState(true);
@@ -93,13 +95,14 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
   const checkRemoteVideo = useCallback(() => {
     const v = remoteV.current;
     const s = v?.srcObject as MediaStream | null;
-    setRemoteHasVideo(!!v && !!s && s.getVideoTracks().some((t) => t.readyState === 'live') && v.videoWidth > 0 && v.readyState >= 2);
+    setRemoteHasVideo(!!v && !!s && s.getVideoTracks().some((t) => t.readyState === 'live' && !t.muted) && v.videoWidth > 0 && v.readyState >= 2);
   }, []);
   useEffect(() => { const iv = window.setInterval(checkRemoteVideo, 1000); return () => clearInterval(iv); }, [checkRemoteVideo]);
 
   // Tuli
   const [signing, setSigning] = useState(isTuli);
   const [samples, setSamples] = useState<Sample[]>([]);
+  const [dictState, setDictState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [modelState, setModelState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [live, setLive] = useState<RecognizerLive | null>(null);
   const [draft, setDraft] = useState('');
@@ -128,6 +131,7 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
   useEffect(() => {
     let cancelled = false;
     let capTimer = 0;
+    const onPageHide = (e: PageTransitionEvent) => { if (!e.persisted) callRef.current?.close(); };
     (async () => {
       const { stream, issue } = await acquireMedia();
       setMediaIssue(issue);
@@ -135,13 +139,24 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
       if (cancelled) { stream.getTracks().forEach((t) => t.stop()); return; }
       streamRef.current = stream;
       if (localV.current) localV.current.srcObject = stream;
+      stream.getTracks().forEach(watchTrack);
+      refreshMicLive();
       setStreamReady(true);
 
       const call = new CallSession(code, { name: profile.name, role: roleRef.current }, stream, {
         status: setStatus,
-        peer: setPeer,
+        peer: (p) => {
+          setPeer(p);
+          if (!p) {
+            // lawan bicara pergi: bersihkan teks sementara & status lamanya
+            setOverlayCap(null);
+            setPeerState({});
+            setLines((xs) => xs.filter((x) => !(x.who === 'peer' && !x.final)));
+          }
+        },
         peerState: setPeerState,
         stats: setStats,
+        signaling: setSigOnline,
         remoteStream: (s) => {
           const v = remoteV.current;
           if (v && v.srcObject !== s) {
@@ -154,13 +169,13 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
         caption: (c) => {
           if (!c.text) {
             setLines((xs) => xs.filter((x) => !(x.who === 'peer' && x.id === c.id)));
-            setOverlayCap(null);
+            setOverlayCap((o) => (o && o.id === c.id ? null : o)); // hanya hapus subtitle milik id yang sama
             return;
           }
           upsert({ id: c.id, who: 'peer', text: c.text, final: c.final, source: c.source, at: Date.now() });
-          setOverlayCap({ text: c.text, final: c.final });
+          setOverlayCap({ id: c.id, text: c.text, final: c.final });
           clearTimeout(capTimer);
-          if (c.final) capTimer = window.setTimeout(() => setOverlayCap(null), 7000);
+          if (c.final) capTimer = window.setTimeout(() => setOverlayCap((o) => (o && o.id === c.id ? null : o)), Math.min(15_000, 5000 + c.text.length * 60));
           if (c.final && c.text) {
             const tuli = roleRef.current === 'tuli';
             if (tuli && c.source !== 'sign') player.current?.enqueue(c.text);
@@ -170,9 +185,12 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
       });
       callRef.current = call;
       call.start();
+      // tab/jendela ditutup: beri tahu server langsung (bukan menunggu masa tenggang sambung ulang)
+      window.addEventListener('pagehide', onPageHide);
     })();
     return () => {
       cancelled = true;
+      window.removeEventListener('pagehide', onPageHide);
       clearTimeout(capTimer);
       callRef.current?.close();
       streamRef.current?.getTracks().forEach((t) => t.stop());
@@ -189,16 +207,44 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
   useEffect(() => {
     const s = streamRef.current;
     callRef.current?.sendState({
-      mic, cam, listening: listening && mic, signing,
-      hasVideo: !!s && s.getVideoTracks().length > 0, hasAudio: !!s && s.getAudioTracks().length > 0,
+      mic, cam, listening: !isTuli && listening && micLive && sttState === 'listening', signing: isTuli && signing,
+      hasVideo: !!s && s.getVideoTracks().some((t) => t.readyState === 'live'),
+      hasAudio: !!s && s.getAudioTracks().some((t) => t.readyState === 'live'),
     });
-  }, [mic, cam, listening, signing, status, mediaIssue]);
+  }, [mic, cam, listening, signing, status, mediaIssue, micLive, sttState, isTuli, sigOnline]);
+
+  const refreshMicLive = useCallback(() => {
+    setMicLive(!!streamRef.current?.getAudioTracks().some((t) => t.readyState === 'live' && t.enabled));
+  }, []);
+  /** kamera/mic dicabut atau izinnya dicabut di tengah panggilan → tampilkan banner "Coba lagi" */
+  const watchTrack = useCallback((t: MediaStreamTrack) => {
+    t.addEventListener('ended', () => {
+      setMediaIssue((m) => ({ ...m, [t.kind]: 'ended' }));
+      refreshMicLive();
+      toast(t.kind === 'video' ? 'Kamera terputus. Tekan "Coba lagi" di panel.' : 'Mikrofon terputus. Tekan "Coba lagi" di panel.');
+    });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // pengecekan berkala: event 'ended' tidak selalu terkirim (mis. izin dicabut lewat pengaturan browser)
+  useEffect(() => {
+    if (!streamReady) return;
+    const iv = window.setInterval(() => {
+      const st = streamRef.current;
+      if (!st) return;
+      refreshMicLive();
+      for (const t of st.getTracks()) {
+        if (t.readyState === 'ended') setMediaIssue((m) => (m[t.kind as 'audio' | 'video'] ? m : { ...m, [t.kind]: 'ended' }));
+      }
+    }, 2000);
+    return () => clearInterval(iv);
+  }, [streamReady, refreshMicLive]);
 
   const stallRef = useRef(0);
   useEffect(() => {
     if (status !== 'connected' || !stats) return;
     const peerCamOn = peerState.hasVideo !== false && peerState.cam !== false;
-    if (peerCamOn && stats.fps === 0) stallRef.current++; else stallRef.current = 0;
+    if (peerCamOn && (stats.fps === 0 || stats.inKbps === 0)) stallRef.current++; else stallRef.current = 0;
     if (stallRef.current === 4) { // ±8 detik tanpa frame video
       callRef.current?.restartIce();
       toast('Video lawan bicara terhenti, mencoba memulihkan sambungan…');
@@ -223,22 +269,47 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
   const retryMedia = async () => {
     const s = streamRef.current;
     if (!s) return;
-    const want = { video: !s.getVideoTracks().length, audio: !s.getAudioTracks().length };
+    const alive = (k: 'audio' | 'video') => s.getTracks().some((t) => t.kind === k && t.readyState === 'live');
+    const want = { video: !alive('video'), audio: !alive('audio') };
+    if (!want.video && !want.audio) { setMediaIssue({}); return; }
+    // buang track yang sudah mati
+    s.getTracks().filter((t) => t.readyState === 'ended').forEach((t) => s.removeTrack(t));
     const { stream: got, issue } = await acquireMedia(want);
-    for (const t of got.getTracks()) { s.addTrack(t); callRef.current?.addLocalTrack(t); }
+    const results = await Promise.all(got.getTracks().map(async (t) => {
+      if (t.kind === 'audio') t.enabled = mic;
+      if (t.kind === 'video') t.enabled = cam;
+      s.addTrack(t); watchTrack(t);
+      return callRef.current ? callRef.current.addLocalTrack(t) : true;
+    }));
     if (localV.current) { localV.current.srcObject = null; localV.current.srcObject = s; }
+    refreshMicLive();
     const next = { video: want.video ? issue.video : undefined, audio: want.audio ? issue.audio : undefined };
     setMediaIssue(next);
-    toast(next.video || next.audio ? mediaIssueText(next) : 'Kamera & mikrofon sudah aktif.');
+    if (next.video || next.audio) toast(mediaIssueText(next));
+    else if (peer && results.some((ok) => !ok)) toast('Kamera/mikrofon aktif di perangkatmu, tapi lawan bicara belum menerimanya. Tekan "Coba lagi" sekali lagi.');
+    else toast('Kamera & mikrofon sudah aktif.');
   };
 
   // ---- Tuli: kamus + pengenal isyarat ----
   useEffect(() => {
     if (!isTuli) return;
-    loadSamples().then((s) => { setSamples(s); recognizer.load(s); }).catch(() => toast('Gagal memuat kamus isyarat'));
-    loadHandLandmarker().then(() => setModelState('ready')).catch(() => setModelState('error'));
-  }, [isTuli, recognizer, toast]);
+    let stop = false;
+    const loadDict = (quiet = false) => {
+      if (!quiet) setDictState('loading');
+      loadSamples().then((s) => {
+        if (stop) return;
+        setSamples((prev) => { if (prev !== s) recognizer.load(s); return s; });
+        setDictState('ready');
+      }).catch(() => { if (!stop && !quiet) setDictState('error'); });
+    };
+    dictReload.current = () => loadDict();
+    loadDict();
+    const iv = window.setInterval(() => loadDict(true), 3 * 60_000); // rekaman baru tim ikut terpakai tanpa muat ulang halaman
+    loadHandLandmarker().then(() => !stop && setModelState('ready')).catch(() => !stop && setModelState('error'));
+    return () => { stop = true; clearInterval(iv); };
+  }, [isTuli, recognizer]);
 
+  const dictReload = useRef<() => void>(() => {});
   useEffect(() => { recognizer.sensitivity = sens; }, [sens, recognizer]);
 
   const composer = useMemo(() => {
@@ -258,7 +329,10 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
       if (ev) composer.add(ev.label);
       composer.tick(hasHands(f), f.t!);
     }, 30);
-    tracker.start().catch(() => setModelState('error'));
+    tracker.start().then(() => setModelState('ready')).catch(() => setModelState('error'));
+    // tab disembunyikan: frame berhenti, jadi kirim kalimat yang sudah jadi agar tidak menggantung di layar lawan
+    const onHide = () => { if (document.visibilityState === 'hidden') composer.send(); };
+    document.addEventListener('visibilitychange', onHide);
     // perbarui UI hanya jika ringkasan status berubah (hindari render ulang seluruh halaman 8x/detik)
     let lastKey = '';
     const iv = window.setInterval(() => {
@@ -269,14 +343,14 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
     }, 120);
     return () => {
       tracker.stop(); clearInterval(iv); overlay.current?.draw(null); setLive(null);
+      document.removeEventListener('visibilitychange', onHide);
       composer.clear(); // hapus teks sementara di layar lawan bicara
     };
   }, [isTuli, signing, streamReady, cam, recognizer, composer]);
 
   // ---- Dengar: suara → teks ----
   useEffect(() => {
-    const hasMic = !!streamRef.current?.getAudioTracks().some((t) => t.readyState === 'live');
-    if (isTuli || !listening || !mic || !streamReady || !hasMic) { setMyLive(''); return; }
+    if (isTuli || !listening || !mic || !streamReady || !micLive) { setMyLive(''); return; }
     let id = uid();
     const stt = new SpeechToText(
       (text, final) => {
@@ -291,7 +365,12 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
       stt.stop();
       callRef.current?.sendCaption({ id, text: '', final: false, source: 'speech' }); // hapus teks sementara di layar lawan
     };
-  }, [isTuli, listening, mic, streamReady, mediaIssue.audio, toast, upsert]);
+  }, [isTuli, listening, mic, streamReady, micLive, toast, upsert]);
+
+  // ruang penuh / dibuka di tab lain: jangan biarkan kamera & mic tetap menyala
+  useEffect(() => {
+    if (status === 'full' || status === 'replaced') { streamRef.current?.getTracks().forEach((t) => t.stop()); setStreamReady(false); }
+  }, [status]);
 
   // ---- aksi ----
   const sendText = (text: string) => {
@@ -302,7 +381,7 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
     upsert({ id, who: 'me', text: t, final: true, source: 'text', at: Date.now() });
   };
 
-  const toggleMic = () => { const v = !mic; streamRef.current?.getAudioTracks().forEach((t) => (t.enabled = v)); setMic(v); };
+  const toggleMic = () => { const v = !mic; streamRef.current?.getAudioTracks().forEach((t) => (t.enabled = v)); setMic(v); refreshMicLive(); };
   const toggleCam = () => { const v = !cam; streamRef.current?.getVideoTracks().forEach((t) => (t.enabled = v)); setCam(v); };
   const invite = `${location.origin}/r/${code}?peran=${isTuli ? 'bicara' : 'isyarat'}`;
   const copyInvite = async () => {
@@ -328,6 +407,9 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
             </span>
           )}
           <button className="pill subtle btn-pill" onClick={copyInvite}><Icon name="link" size={14} /> {code}</button>
+          {!sigOnline && status !== 'full' && status !== 'replaced' && (
+            <span className="pill warn-pill" role="status">Sinyal terputus · pesan ditahan & dikirim otomatis</span>
+          )}
         </div>
 
         <video ref={remoteV} className={`remote ${hasRemote ? '' : 'hidden'}`} autoPlay playsInline
@@ -336,6 +418,9 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
           <button className="tap-to-play" onClick={() => remoteV.current?.play().then(() => setNeedTap(false)).catch(() => {})}>
             <Icon name="play" size={28} /> Ketuk untuk menampilkan video & suara lawan bicara
           </button>
+        )}
+        {hasRemote && status === 'reconnecting' && (
+          <div className="reconnect-veil" role="status"><div className="spinner" aria-hidden="true" /> Koneksi tersendat, menyambung ulang…</div>
         )}
         {peer && hasRemote && (!remoteHasVideo || peerState.cam === false) && (
           <div className="waiting no-video">
@@ -346,8 +431,12 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
         )}
         {!hasRemote && (
           <div className="waiting">
-            {status === 'full' ? (
-              <><h2>Ruang sudah penuh</h2><p>Satu ruang hanya untuk dua orang. Buat ruang baru dari beranda.</p>
+            {status === 'replaced' ? (
+              <><h2>Ruang ini dibuka di tab lain</h2><p>Panggilan dilanjutkan di tab yang baru. Tutup tab ini, atau muat ulang untuk memindahkan panggilan ke sini.</p>
+                <button className="btn primary" onClick={() => location.reload()}>Pindahkan ke tab ini</button></>
+            ) : status === 'full' ? (
+              <><h2>Ruang sudah penuh</h2><p>Satu ruang hanya untuk dua orang. Kamera & mikrofonmu sudah dimatikan. Coba lagi nanti, atau buat ruang baru dari beranda.</p>
+                <button className="btn" onClick={() => location.reload()}>Coba masuk lagi</button>
                 <button className="btn primary" onClick={() => navigate('/')}>Ke beranda</button></>
             ) : peer && status === 'connected' ? (
               <>
@@ -441,13 +530,18 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
             <div className="psec">
               <h2 className="ph">Ucapan lawan bicara</h2>
               <SignPlayer ref={player} samples={samples} />
+              <button className="btn sm ghost skip-btn" onClick={() => player.current?.clear()}>Lewati antrean</button>
             </div>
 
             <div className="psec">
               <h2 className="ph">Isyaratku</h2>
               {modelState === 'loading' && <p className="muted small">Memuat model AI tangan…</p>}
               {modelState === 'error' && <p className="error small">Model tangan gagal dimuat. Coba muat ulang halaman.</p>}
-              {!recognizer.ready && samples.length === 0 && modelState !== 'loading' && (
+              {dictState === 'loading' && <p className="muted small">Memuat kamus isyarat…</p>}
+              {dictState === 'error' && (
+                <p className="error small">Kamus isyarat gagal dimuat. <button className="linklike" onClick={() => dictReload.current()}>Coba lagi</button></p>
+              )}
+              {dictState === 'ready' && samples.length === 0 && (
                 <p className="warn small">Kamus isyarat masih kosong, jadi isyarat belum bisa dikenali. Sementara itu, pakai frasa cepat atau kolom ketik di bawah.</p>
               )}
               <div className="detect">
@@ -493,7 +587,7 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
               ) : (
                 <div className="detect">
                   <span className={`dot ${sttState === 'listening' && listening && mic ? 'on rec' : ''}`} />
-                  {!mic ? 'Mikrofon mati' : !listening ? 'Teks ucapan dimatikan' : sttState === 'listening' ? 'Mendengarkan. Bicaralah seperti biasa.' : sttState === 'error' ? 'Ada kendala, mencoba lagi…' : 'Menyiapkan…'}
+                  {!mic ? 'Mikrofon mati' : !micLive ? 'Mikrofon tidak tersedia. Tekan "Coba lagi" di atas.' : !listening ? 'Teks ucapan dimatikan' : sttState === 'listening' ? 'Mendengarkan. Bicaralah seperti biasa.' : sttState === 'error' ? 'Teks ucapan tersendat. Jika tidak pulih, ketuk tombol Teks dua kali.' : 'Menyiapkan…'}
                 </div>
               )}
               <div className="draft"><span className={myLive ? '' : 'muted'}>{myLive || 'Ucapanmu tampil di sini dan di layar lawan bicara.'}</span></div>
@@ -516,7 +610,7 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
                 <span className="who">{l.who === 'me' ? 'Kamu' : peer?.name ?? 'Lawan bicara'} · {l.source === 'sign' ? 'isyarat' : l.source === 'speech' ? 'ucapan' : 'ketikan'}</span>
                 <span className="txt">{l.text}</span>
                 {l.who === 'peer' && isTuli && l.final && l.source !== 'sign' && (
-                  <button className="replay" title="Putar ulang isyarat" onClick={() => player.current?.enqueue(l.text)}><Icon name="play" size={12} /></button>
+                  <button className="replay" title="Putar ulang isyarat" onClick={() => { player.current?.clear(); player.current?.enqueue(l.text); }}><Icon name="play" size={12} /></button>
                 )}
                 {l.who === 'peer' && !isTuli && l.final && l.source !== 'speech' && (
                   <button className="replay" title="Bacakan ulang" onClick={() => speak(l.text)}><Icon name="speaker" size={12} /></button>
@@ -525,7 +619,7 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
             ))}
           </div>
           <form className="typebox" onSubmit={(e) => { e.preventDefault(); sendText(typed); setTyped(''); }}>
-            <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Ketik pesan…" aria-label="Ketik pesan" />
+            <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Ketik pesan…" aria-label="Ketik pesan" maxLength={1000} />
             <button className="btn primary sm" aria-label="Kirim"><Icon name="send" size={16} /></button>
           </form>
         </div>
@@ -571,7 +665,7 @@ function mediaIssueText(i: MediaIssue): string {
     n === 'NotAllowedError' ? 'izin ditolak di browser'
       : n === 'NotReadableError' || n === 'AbortError' ? 'sedang dipakai aplikasi lain'
         : n === 'NotFoundError' || n === 'OverconstrainedError' ? 'perangkat tidak ditemukan'
-          : n === 'unsupported' ? 'browser tidak mendukung' : 'tidak bisa dibuka';
+          : n === 'unsupported' ? 'browser tidak mendukung' : n === 'ended' ? 'terputus (dicabut atau izinnya dicabut)' : 'tidak bisa dibuka';
   const parts: string[] = [];
   if (i.video) parts.push(`Kamera ${why(i.video)}`);
   if (i.audio) parts.push(`mikrofon ${why(i.audio)}`);
@@ -581,7 +675,7 @@ function mediaIssueText(i: MediaIssue): string {
 /** Saran peran dari tautan undangan: ?peran=bicara | isyarat */
 function roleFromLink(): Role | undefined {
   const v = new URLSearchParams(location.search).get('peran');
-  return v === 'bicara' ? 'dengar' : v === 'isyarat' ? 'tuli' : undefined;
+  return v === 'bicara' || v === 'dengar' ? 'dengar' : v === 'isyarat' || v === 'tuli' ? 'tuli' : undefined;
 }
 
 const ROLE_TIPS: Record<Role, string[]> = {

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, fmtDur, fmtTime, TARGET_SAMPLES, useMe, type AdminCalls, type AdminStats, type AdminUser, type SignInfo } from '../lib/api';
 import type { Sample } from '../lib/recognizer';
 import { LoopPreview } from '../components/LoopPreview';
+import { Modal } from '../components/Modal';
 import { Link } from '../router';
 
 type Tab = 'ringkasan' | 'kamus' | 'tim' | 'panggilan' | 'data';
@@ -10,8 +11,10 @@ const TABS: [Tab, string][] = [['ringkasan', 'Ringkasan'], ['kamus', 'Kamus'], [
 
 export function Admin() {
   const me = useMe();
-  const [tab, setTab] = useState<Tab>(() => (location.hash.slice(1) as Tab) || 'ringkasan');
+  const fromHash = () => { const h = location.hash.slice(1) as Tab; return TABS.some(([k]) => k === h) ? h : 'ringkasan'; };
+  const [tab, setTab] = useState<Tab>(fromHash);
   useEffect(() => { history.replaceState(null, '', `#${tab}`); }, [tab]);
+  useEffect(() => { const f = () => setTab(fromHash()); window.addEventListener('hashchange', f); return () => window.removeEventListener('hashchange', f); }, []);
 
   if (me === undefined) return <div className="center-fill"><div className="spinner" aria-label="Memuat" /></div>;
   if (!me || me.role !== 'admin') {
@@ -29,14 +32,21 @@ export function Admin() {
       <h1>Admin</h1>
       <div className="tabs" role="tablist">
         {TABS.map(([k, label]) => (
-          <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{label}</button>
+          <button key={k} id={`tab-${k}`} role="tab" aria-selected={tab === k} aria-controls="admin-panel" tabIndex={tab === k ? 0 : -1} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}
+            onKeyDown={(e) => {
+              const i = TABS.findIndex(([x]) => x === k);
+              const n = e.key === 'ArrowRight' ? (i + 1) % TABS.length : e.key === 'ArrowLeft' ? (i - 1 + TABS.length) % TABS.length : -1;
+              if (n >= 0) { setTab(TABS[n][0]); document.getElementById(`tab-${TABS[n][0]}`)?.focus(); }
+            }}>{label}</button>
         ))}
       </div>
+      <div id="admin-panel" role="tabpanel" aria-labelledby={`tab-${tab}`}>
       {tab === 'ringkasan' && <Overview />}
       {tab === 'kamus' && <Lexicon />}
       {tab === 'tim' && <Team myId={me.id} />}
       {tab === 'panggilan' && <Calls />}
       {tab === 'data' && <DataTools />}
+      </div>
     </main>
   );
 }
@@ -148,8 +158,7 @@ function Lexicon() {
         </table>
       </div>
       {open && (
-        <div className="modal" onClick={() => setOpen(null)} onKeyDown={(e) => e.key === 'Escape' && setOpen(null)}>
-          <div className="box modal-card" role="dialog" aria-modal="true" aria-label={`Contoh ${open.label}`} onClick={(e) => e.stopPropagation()}>
+        <Modal label={`Contoh ${open.label}`} onClose={() => setOpen(null)}>
             <h2>“{open.label}”, {open.samples.length} contoh</h2>
             <div className="sample-grid">
               {open.samples.map((x) => (
@@ -157,6 +166,7 @@ function Lexicon() {
                   <LoopPreview frames={x.frames} className="sample-canvas" />
                   <small>#{x.id} · {x.recorder ?? '-'}</small>
                   <button className="btn sm danger" onClick={async () => {
+                    if (!confirm(`Hapus contoh #${x.id} dari "${open.label}"? Tindakan ini tidak bisa dibatalkan.`)) return;
                     try {
                       await api.deleteSample(x.id);
                       setOpen((cur) => cur && { ...cur, samples: cur.samples.filter((y) => y.id !== x.id) }); reload();
@@ -166,8 +176,7 @@ function Lexicon() {
               ))}
             </div>
             <button className="btn" onClick={() => setOpen(null)}>Tutup</button>
-          </div>
-        </div>
+        </Modal>
       )}
     </section>
   );

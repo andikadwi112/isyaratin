@@ -50,14 +50,22 @@ export function openDb(file) {
     CREATE INDEX IF NOT EXISTS calls_started ON calls(started_at);
   `);
 
+  // migrasi: kepemilikan rekaman berdasarkan ID akun (bukan nama tampilan yang bisa sama/berubah)
+  const cols = db.prepare(`PRAGMA table_info(samples)`).all().map((c) => c.name);
+  if (!cols.includes('recorder_id')) {
+    db.exec(`ALTER TABLE samples ADD COLUMN recorder_id INTEGER`);
+    db.exec(`UPDATE samples SET recorder_id = (SELECT id FROM users u WHERE u.name = samples.recorder LIMIT 1)
+             WHERE recorder NOT LIKE 'Dataset %'`);
+  }
+
   const q = {
     list: db.prepare(`SELECT label, kind, COUNT(*) AS samples, MAX(created_at) AS updated_at,
                       GROUP_CONCAT(DISTINCT recorder) AS recorders
                       FROM samples GROUP BY label, kind ORDER BY label`),
     all: db.prepare(`SELECT id, label, kind, frames, recorder, created_at FROM samples ORDER BY label, id`),
-    meta: db.prepare(`SELECT id, label, recorder FROM samples WHERE id = ?`),
-    byLabel: db.prepare(`SELECT id, label, kind, frames, recorder, created_at FROM samples WHERE label = ? ORDER BY id`),
-    insert: db.prepare(`INSERT INTO samples (label, kind, frames, n_frames, recorder, created_at) VALUES (?, ?, ?, ?, ?, ?)`),
+    meta: db.prepare(`SELECT id, label, recorder, recorder_id FROM samples WHERE id = ?`),
+    byLabel: db.prepare(`SELECT id, label, kind, frames, recorder, recorder_id, created_at FROM samples WHERE label = ? ORDER BY id`),
+    insert: db.prepare(`INSERT INTO samples (label, kind, frames, n_frames, recorder, recorder_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`),
     del: db.prepare(`DELETE FROM samples WHERE id = ?`),
     delLabel: db.prepare(`DELETE FROM samples WHERE label = ?`),
     rename: db.prepare(`UPDATE samples SET label = ? WHERE label = ?`),
@@ -69,7 +77,7 @@ export function openDb(file) {
     userByName: db.prepare(`SELECT * FROM users WHERE username = ?`),
     userById: db.prepare(`SELECT * FROM users WHERE id = ?`),
     users: db.prepare(`SELECT u.id, u.username, u.name, u.role, u.active, u.created_at, u.last_login,
-                       (SELECT COUNT(*) FROM samples s WHERE s.recorder = u.name) AS samples
+                       (SELECT COUNT(*) FROM samples s WHERE s.recorder_id = u.id) AS samples
                        FROM users u ORDER BY u.role, u.name`),
     addUser: db.prepare(`INSERT INTO users (username, name, role, pass_hash, created_at) VALUES (?, ?, ?, ?, ?)`),
     touchLogin: db.prepare(`UPDATE users SET last_login = ? WHERE id = ?`),
@@ -107,15 +115,15 @@ export function openDb(file) {
     },
     sampleMeta: (id) => q.meta.get(id),
     samplesFor: (label) => q.byLabel.all(label).map(mapRow),
-    addSample({ label, kind, frames, recorder }) {
-      const info = q.insert.run(label, kind, JSON.stringify(frames), frames.length, recorder ?? null, Date.now());
+    addSample({ label, kind, frames, recorder, recorderId }) {
+      const info = q.insert.run(label, kind, JSON.stringify(frames), frames.length, recorder ?? null, recorderId ?? null, Date.now());
       bump();
       return Number(info.lastInsertRowid);
     },
     importSamples(list) {
       db.exec('BEGIN');
       try {
-        for (const s of list) q.insert.run(s.label, s.kind, JSON.stringify(s.frames), s.frames.length, s.recorder ?? null, s.created_at || Date.now());
+        for (const s of list) q.insert.run(s.label, s.kind, JSON.stringify(s.frames), s.frames.length, s.recorder ?? null, null, s.created_at || Date.now());
         db.exec('COMMIT');
       } catch (e) { db.exec('ROLLBACK'); throw e; }
       bump();
