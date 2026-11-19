@@ -14,7 +14,8 @@ export interface DrawOpts {
   fit?: 'contain' | 'cover';
 }
 
-const DEFAULT_COLORS = { l: '#22d3ee', r: '#a78bfa' };
+// kiri hijau, kanan oranye: dua warna yang tetap terbedakan bagi kebanyakan buta warna
+const DEFAULT_COLORS = { l: '#0b6e4f', r: '#d9480f' };
 
 export function drawFrame(ctx: CanvasRenderingContext2D, f: Frame | null, opts: DrawOpts & { aspect?: number } = {}) {
   const { width: W, height: H } = ctx.canvas;
@@ -44,7 +45,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, f: Frame | null, opts: 
     ctx.beginPath();
     for (const i of [0, 1, 5, 9, 13, 17]) { const [x, y] = P(h, i); i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y); }
     ctx.closePath();
-    ctx.fillStyle = c + '33';
+    ctx.fillStyle = c + '22';
     ctx.fill();
     if (opts.glow) { ctx.shadowColor = c; ctx.shadowBlur = unit * 5; }
     ctx.strokeStyle = c;
@@ -58,7 +59,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, f: Frame | null, opts: 
       const tip = i === 4 || i === 8 || i === 12 || i === 16 || i === 20;
       ctx.beginPath();
       ctx.arc(x, y, unit * (tip ? 2.6 : 1.8), 0, Math.PI * 2);
-      ctx.fillStyle = tip ? '#fff' : c;
+      ctx.fillStyle = c;
       ctx.fill();
     }
   }

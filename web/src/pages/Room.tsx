@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CallSession, type CallStatus, type Caption, type NetStats, type PeerInfo, type PeerState } from '../lib/call';
 import { getProfile, type Profile } from '../lib/profile';
 import { ProfileForm } from '../components/ProfileForm';
-import { Icon, Logo } from '../components/Icons';
+import { Icon } from '../components/Icons';
 import { HandCanvas, type HandCanvasHandle } from '../components/HandCanvas';
 import { SignPlayer, type SignPlayerHandle } from '../components/SignPlayer';
 import { HandTracker, hasHands, loadHandLandmarker } from '../lib/hands';
@@ -22,11 +22,10 @@ export function Room({ code }: { code: string }) {
   if (!joined || !profile) {
     return (
       <main className="lobby">
-        <Link href="/" className="brand lobby-brand"><Logo /> <span>Ruang<b>Wicara</b></span></Link>
-        <div className="card lobby-card">
-          <span className="eyebrow">Ruang <code>{code}</code></span>
-          <h2>Siap bergabung?</h2>
-          <p className="muted">Izinkan akses kamera & mikrofon saat diminta browser.</p>
+        <Link href="/" className="wordmark">Isyaratin</Link>
+        <div className="box lobby-card">
+          <h1>Masuk ke ruang <code>{code}</code></h1>
+          <p className="muted">Browser akan meminta izin kamera dan mikrofon. Pilih "Izinkan" agar lawan bicara bisa melihat dan mendengarmu.</p>
           <ProfileForm submitLabel="Masuk ke ruang" onSubmit={(p) => { setProfile(p); setJoined(true); }} />
         </div>
       </main>
@@ -221,7 +220,7 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
   const invite = `${location.origin}/r/${code}`;
   const copyInvite = async () => {
     try {
-      if (navigator.share && /Mobi|Android/i.test(navigator.userAgent)) await navigator.share({ title: 'Ruang Wicara', text: 'Gabung video call isyarat denganku', url: invite });
+      if (navigator.share && /Mobi|Android/i.test(navigator.userAgent)) await navigator.share({ title: 'Isyaratin', text: 'Ayo video call di Isyaratin', url: invite });
       else { await navigator.clipboard.writeText(invite); toast('Tautan undangan disalin'); }
     } catch { /* dibatalkan */ }
   };
@@ -236,7 +235,7 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
           <span className={`pill status-${status}`}><i />{STATUS_TEXT[status]}</span>
           {stats && status === 'connected' && (
             <span className="pill subtle" title="Jalur koneksi media">
-              <Icon name="wifi" size={14} /> {stats.type === 'relay' ? 'Relay TURN' : 'P2P langsung'}
+              <Icon name="wifi" size={14} /> {stats.type === 'relay' ? 'lewat server relay' : 'langsung'}
               {stats.rttMs != null && ` · ${stats.rttMs} ms`}{stats.inKbps != null && ` · ↓${(stats.inKbps / 1000).toFixed(1)} Mbps`}
               {stats.fps ? ` · ${Math.round(stats.fps)} fps` : ''}
             </span>
@@ -248,15 +247,14 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
         {!hasRemote && (
           <div className="waiting">
             {status === 'full' ? (
-              <><h2>Ruang sudah penuh</h2><p className="muted">Satu ruang hanya untuk 2 orang. Buat ruang baru dari beranda.</p>
+              <><h2>Ruang sudah penuh</h2><p>Satu ruang hanya untuk dua orang. Buat ruang baru dari beranda.</p>
                 <button className="btn primary" onClick={() => navigate('/')}>Ke beranda</button></>
             ) : peer ? (
-              <><div className="spinner" /><h2>Menyambungkan dengan {peer.name}…</h2></>
+              <><div className="spinner" aria-hidden="true" /><h2>Menyambungkan dengan {peer.name}…</h2></>
             ) : (
               <>
-                <div className="pulse-ring"><Icon name="users" size={32} /></div>
                 <h2>Menunggu lawan bicara</h2>
-                <p className="muted">Bagikan tautan ini ke temanmu:</p>
+                <p>Kirim tautan ini ke orang yang ingin kamu ajak bicara:</p>
                 <div className="invite">
                   <code>{invite}</code>
                   <button className="btn primary" onClick={copyInvite}><Icon name="copy" size={16} /> Salin</button>
@@ -269,8 +267,8 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
           <div className="peer-tag">
             <b>{peer.name}</b> · {peerRoleText}
             {peerState.mic === false && <Icon name="micOff" size={14} />}
-            {peerState.listening && <span className="mini">🎙 suara→teks aktif</span>}
-            {peerState.signing && <span className="mini">✋ pengenal isyarat aktif</span>}
+            {peerState.listening && <span className="mini">ucapan diterjemahkan</span>}
+            {peerState.signing && <span className="mini">isyarat diterjemahkan</span>}
           </div>
         )}
         {overlayCap?.text && (
@@ -286,41 +284,51 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
           <span className="local-name">Kamu</span>
         </div>
 
-        <div className="controls">
-          <button className={`ctl ${mic ? '' : 'off'}`} onClick={toggleMic} title="Mikrofon"><Icon name={mic ? 'mic' : 'micOff'} /></button>
-          <button className={`ctl ${cam ? '' : 'off'}`} onClick={toggleCam} title="Kamera"><Icon name={cam ? 'cam' : 'camOff'} /></button>
+        <div className="controls" role="toolbar" aria-label="Kontrol panggilan">
+          <button className={`ctl ${mic ? '' : 'off'}`} onClick={toggleMic} aria-pressed={!mic}>
+            <Icon name={mic ? 'mic' : 'micOff'} /><span>{mic ? 'Mic' : 'Mic mati'}</span>
+          </button>
+          <button className={`ctl ${cam ? '' : 'off'}`} onClick={toggleCam} aria-pressed={!cam}>
+            <Icon name={cam ? 'cam' : 'camOff'} /><span>{cam ? 'Kamera' : 'Kamera mati'}</span>
+          </button>
           {isTuli ? (
-            <button className={`ctl ${signing ? 'on' : ''}`} onClick={() => setSigning(!signing)} title="Pengenal isyarat"><Icon name="hand" /></button>
+            <button className={`ctl ${signing ? 'on' : ''}`} onClick={() => setSigning(!signing)} aria-pressed={signing}>
+              <Icon name="hand" /><span>Isyarat</span>
+            </button>
           ) : (
             <>
-              <button className={`ctl ${listening ? 'on' : ''}`} disabled={!sttSupported} onClick={() => setListening(!listening)} title="Suara → teks"><Icon name="keyboard" /></button>
-              <button className={`ctl ${tts ? 'on' : ''}`} disabled={!ttsSupported} onClick={() => { if (tts) stopSpeaking(); setTts(!tts); }} title="Bacakan isyarat lawan bicara"><Icon name={tts ? 'speaker' : 'speakerOff'} /></button>
+              <button className={`ctl ${listening ? 'on' : ''}`} disabled={!sttSupported} onClick={() => setListening(!listening)} aria-pressed={listening}>
+                <Icon name="keyboard" /><span>Teks</span>
+              </button>
+              <button className={`ctl ${tts ? 'on' : ''}`} disabled={!ttsSupported} onClick={() => { if (tts) stopSpeaking(); setTts(!tts); }} aria-pressed={tts}>
+                <Icon name={tts ? 'speaker' : 'speakerOff'} /><span>Bacakan</span>
+              </button>
             </>
           )}
-          <button className="ctl" onClick={copyInvite} title="Undang"><Icon name="share" /></button>
-          <button className="ctl panel-toggle" onClick={() => setPanelOpen(!panelOpen)} title="Panel"><Icon name="book" /></button>
-          <button className="ctl danger" onClick={leave} title="Akhiri"><Icon name="phoneOff" /></button>
+          <button className="ctl" onClick={copyInvite}><Icon name="share" /><span>Undang</span></button>
+          <button className="ctl panel-toggle" onClick={() => setPanelOpen(!panelOpen)} aria-pressed={panelOpen}><Icon name="book" /><span>Panel</span></button>
+          <button className="ctl danger" onClick={leave}><Icon name="phoneOff" /><span>Akhiri</span></button>
         </div>
       </section>
 
       <aside className="panel">
         {isTuli ? (
           <>
-            <div className="card pcard">
-              <h3><Icon name="ear" size={18} /> Ucapan lawan bicara → isyarat</h3>
+            <div className="psec">
+              <h2 className="ph">Ucapan lawan bicara</h2>
               <SignPlayer ref={player} samples={samples} />
             </div>
 
-            <div className="card pcard">
-              <h3><Icon name="hand" size={18} /> Isyaratku → suara</h3>
+            <div className="psec">
+              <h2 className="ph">Isyaratku</h2>
               {modelState === 'loading' && <p className="muted small">Memuat model AI tangan…</p>}
               {modelState === 'error' && <p className="error small">Model tangan gagal dimuat. Coba muat ulang halaman.</p>}
               {!recognizer.ready && samples.length === 0 && modelState !== 'loading' && (
-                <p className="warn small">Kamus isyarat masih kosong. Rekam isyarat dulu di <Link href="/rekam">Studio Rekam</Link>, atau gunakan tombol frasa/ketik di bawah.</p>
+                <p className="warn small">Kamus isyarat masih kosong, jadi isyarat belum bisa dikenali. Sementara itu, pakai frasa cepat atau kolom ketik di bawah.</p>
               )}
               <div className="detect">
-                <span className={`dot ${live?.hands ? 'on' : ''}`} /> {live?.hands ? (live.moving ? 'Tangan bergerak' : 'Tangan terdeteksi') : signing ? 'Arahkan tangan ke kamera' : 'Pengenal dimatikan'}
-                {signing && <span className="muted small"> · {fps} fps</span>}
+                <span className={`dot ${live?.hands ? 'on' : ''}`} /> {live?.hands ? (live.moving ? 'Tangan bergerak' : 'Tangan terlihat') : signing ? 'Tangan belum terlihat di kamera' : 'Baca isyarat sedang dimatikan'}
+                
               </div>
               {live?.staticBest && (
                 <div className="guess">
@@ -335,53 +343,53 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
                 </div>
               )}
               <div className="draft">
-                <span className={draft ? '' : 'muted'}>{draft || 'Kalimat dari isyaratmu muncul di sini…'}</span>
+                <span className={draft ? '' : 'muted'}>{draft || 'Kalimat dari isyaratmu akan muncul di sini.'}</span>
               </div>
               <div className="row">
                 <button className="btn primary sm" onClick={() => composer.send()} disabled={!draft}><Icon name="send" size={16} /> Kirim</button>
-                <button className="btn sm" onClick={() => composer.backspace()} disabled={!draft}>⌫ Hapus</button>
+                <button className="btn sm" onClick={() => composer.backspace()} disabled={!draft}>Hapus satu</button>
                 <button className="btn sm ghost" onClick={() => composer.clear()} disabled={!draft}>Bersihkan</button>
               </div>
               <label className="slider small">
                 Kepekaan <input type="range" min={0.6} max={1.8} step={0.1} value={sens} onChange={(e) => setSens(Number(e.target.value))} /> {sens.toFixed(1)}×
               </label>
-              <p className="muted small">Turunkan tangan ±2 detik untuk mengirim otomatis.</p>
+              <p className="muted small">Turunkan tangan sekitar 2 detik untuk mengirim otomatis.</p>
             </div>
 
-            <div className="quick">
+            <div className="psec quick" aria-label="Frasa cepat">
               {QUICK.map((q) => <button key={q} className="chip" onClick={() => sendText(q)}>{q}</button>)}
             </div>
           </>
         ) : (
           <>
-            <div className="card pcard">
-              <h3><Icon name="mic" size={18} /> Suaraku → teks & isyarat</h3>
+            <div className="psec">
+              <h2 className="ph">Ucapanku</h2>
               {sttState === 'unsupported' ? (
-                <p className="warn small">Browser ini belum mendukung pengenalan suara. Gunakan Google Chrome / Edge terbaru. Kamu tetap bisa mengetik di bawah.</p>
+                <p className="warn small">Browser ini belum bisa mengubah suara jadi teks. Buka Isyaratin di Google Chrome atau Microsoft Edge. Sementara itu, kamu tetap bisa mengetik di bawah.</p>
               ) : (
                 <div className="detect">
                   <span className={`dot ${sttState === 'listening' && listening && mic ? 'on rec' : ''}`} />
-                  {!mic ? 'Mikrofon mati' : !listening ? 'Suara→teks dimatikan' : sttState === 'listening' ? 'Mendengarkan… bicaralah seperti biasa' : sttState === 'error' ? 'Ada kendala, mencoba lagi…' : 'Menyiapkan…'}
+                  {!mic ? 'Mikrofon mati' : !listening ? 'Teks ucapan dimatikan' : sttState === 'listening' ? 'Mendengarkan. Bicaralah seperti biasa.' : sttState === 'error' ? 'Ada kendala, mencoba lagi…' : 'Menyiapkan…'}
                 </div>
               )}
-              <div className="draft"><span className={myLive ? '' : 'muted'}>{myLive || 'Ucapanmu akan tampil di sini dan di layar lawan bicara.'}</span></div>
+              <div className="draft"><span className={myLive ? '' : 'muted'}>{myLive || 'Ucapanmu tampil di sini dan di layar lawan bicara.'}</span></div>
             </div>
-            <div className="card pcard">
-              <h3><Icon name="speaker" size={18} /> Isyarat lawan → suara</h3>
+            <div className="psec">
+              <h2 className="ph">Isyarat lawan bicara</h2>
               <p className="small muted">
-                {tts ? <>Isyarat lawan bicara dibacakan otomatis (suara: {voiceName()}).</> : 'Pembacaan suara dimatikan; subtitle tetap tampil.'}
+                {tts ? <>Isyarat lawan bicara dibacakan otomatis dengan suara {voiceName()}.</> : 'Pembacaan dimatikan. Teks tetap tampil di layar.'}
               </p>
             </div>
           </>
         )}
 
-        <div className="card pcard transcript">
-          <h3>Transkrip</h3>
+        <div className="psec transcript">
+          <h2 className="ph">Percakapan</h2>
           <div className="lines" ref={linesBox}>
             {lines.length === 0 && <p className="muted small">Belum ada percakapan.</p>}
             {lines.map((l) => (
               <div key={l.who + l.id} className={`line ${l.who} ${l.final ? '' : 'interim'}`}>
-                <span className="who">{l.who === 'me' ? 'Kamu' : peer?.name ?? 'Lawan'} {l.source === 'sign' ? '✋' : l.source === 'speech' ? '🎙' : '⌨'}</span>
+                <span className="who">{l.who === 'me' ? 'Kamu' : peer?.name ?? 'Lawan bicara'} · {l.source === 'sign' ? 'isyarat' : l.source === 'speech' ? 'ucapan' : 'ketikan'}</span>
                 <span className="txt">{l.text}</span>
                 {l.who === 'peer' && isTuli && l.final && l.source !== 'sign' && (
                   <button className="replay" title="Putar ulang isyarat" onClick={() => player.current?.enqueue(l.text)}><Icon name="play" size={12} /></button>

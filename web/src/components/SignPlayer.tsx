@@ -106,8 +106,8 @@ export const SignPlayer = forwardRef<SignPlayerHandle, { samples: Sample[]; clas
           // tidak ada rekaman huruf → kartu huruf
           const W = cv.width, H = cv.height;
           ctx.save();
-          ctx.fillStyle = '#e2e8f0';
-          ctx.font = `800 ${Math.round(H * 0.42)}px 'Plus Jakarta Sans', system-ui`;
+          ctx.fillStyle = '#1a1c1e';
+          ctx.font = `700 ${Math.round(H * 0.42)}px 'Schibsted Grotesk', system-ui`;
           ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
           ctx.fillText(item.text.toUpperCase(), W / 2, H / 2);
           ctx.restore();
@@ -116,7 +116,7 @@ export const SignPlayer = forwardRef<SignPlayerHandle, { samples: Sample[]; clas
         const p = Math.min(1, (now - start) / dur);
         const f = item.sample?.kind === 'dynamic' ? frames[Math.min(frames.length - 1, Math.floor(p * frames.length))] : frames[Math.floor(frames.length / 2)];
         const fade = Math.min(1, (now - start) / 120, (start + dur - now) / 120);
-        drawFrame(ctx, f, { view, glow: true, alpha: Math.max(0.15, fade) });
+        drawFrame(ctx, f, { view, alpha: Math.max(0.15, fade) });
       };
       raf = requestAnimationFrame(loop);
       return () => cancelAnimationFrame(raf);
@@ -126,8 +126,8 @@ export const SignPlayer = forwardRef<SignPlayerHandle, { samples: Sample[]; clas
       <div className={`signplayer ${className ?? ''}`}>
         <HandCanvas ref={canvas} className="signplayer-canvas" />
         <div className="signplayer-label">
-          {label ? (<><strong>{label.main}</strong><span>{label.sub}</span></>) : <span className="muted">Menunggu ucapan lawan bicara…</span>}
-          {pending > 2 && <em className="badge">+{pending} antre</em>}
+          {label ? (<><strong>{label.main}</strong><span>{label.sub}</span></>) : <span className="muted">Belum ada ucapan untuk diperagakan.</span>}
+          {pending > 2 && <em className="queue">{Math.ceil(pending / 2)} lagi</em>}
         </div>
       </div>
     );

@@ -1,9 +1,9 @@
 ===============================================================================
-  RUANG WICARA (RWSYS)
+  ISYARATIN
   Platform Video Call Dua Arah: Bahasa Isyarat (BISINDO) <-> Suara
   Mata Kuliah: Perancangan Aplikasi
   Alamat: https://rwsys.my.id
-  Dokumen konsep, versi 0.1 (19 November 2026)
+  Dokumen konsep, versi 0.2 (19 November 2026)
 ===============================================================================
 
 1. LATAR BELAKANG
@@ -14,7 +14,7 @@ sudah ada umumnya hanya bekerja SATU ARAH dan untuk SATU ORANG di depan
 webcam: isyarat diubah jadi teks, selesai. Model seperti ini sudah banyak
 contohnya (open source MediaPipe Hand Landmarker, dll.).
 
-Ruang Wicara mengambil langkah lebih jauh, yaitu PERCAKAPAN DUA ARAH secara
+Isyaratin mengambil langkah lebih jauh, yaitu PERCAKAPAN DUA ARAH secara
 REAL-TIME lewat VIDEO CALL:
 
   - Teman Tuli berisyarat  -> lawan bicara melihat SUBTITLE + mendengar SUARA
@@ -52,9 +52,11 @@ Keduanya cukup membuka browser, tanpa instal aplikasi.
  2. Pengguna Dengar ("Saya berbicara")
     - berbicara biasa -> diubah ke teks -> tampil di layar Teman Tuli
     - mendengar isyarat Teman Tuli dibacakan (text-to-speech)
- 3. Tim/Admin Kamus (Studio Rekam, dilindungi PIN tim)
-    - merekam contoh isyarat (huruf & kata)
-    - menguji akurasi AI, menghapus rekaman yang jelek
+ 3. Anggota Tim (akun "tim", masuk dengan nama pengguna & kata sandi)
+    - merekam contoh isyarat (huruf & kata) di Studio Rekam
+    - menguji akurasi pengenalan, menghapus contoh rekaman yang jelek
+ 4. Admin (akun "admin")
+    - semua hak anggota tim, ditambah halaman Admin (lihat bagian 4b)
 
 
 4. FITUR YANG SUDAH JADI (PROTOTIPE v0.1)
@@ -74,8 +76,25 @@ Keduanya cukup membuka browser, tanpa instal aplikasi.
                  - teks -> suara (membacakan isyarat lawan bicara)
  [Studio Rekam]  - hitung mundur, rekam, pratinjau animasi, simpan
                  - rekam beruntun 3/5/10x, daftar progres A-Z & kosakata
-                 - tab "Uji pengenal AI" untuk mengetes akurasi
+                 - tab "Uji pengenalan" untuk mengetes akurasi
  [Kamus Isyarat] - galeri animasi semua isyarat + "coba terjemahkan kalimat"
+ [Masuk tim]     - login akun tim/admin (sesi aman, cookie HttpOnly)
+
+4b. HALAMAN ADMIN (/admin)
+--------------------------
+ Ringkasan      : jumlah isyarat & contoh, progres abjad jari (x dari 26),
+                  jumlah kata, panggilan aktif, statistik panggilan hari ini
+                  & 7 hari (jumlah, total & rata-rata durasi), kontribusi
+                  tiap perekam
+ Kamus          : tabel semua isyarat (jenis, jumlah contoh, perekam, waktu),
+                  lihat & hapus contoh, ganti label, ubah statis/dinamis,
+                  hapus isyarat. Isyarat dengan contoh < 8 ditandai.
+ Akun tim       : tambah anggota (peran tim/admin), reset kata sandi,
+                  nonaktifkan/aktifkan akun
+ Panggilan      : ruang yang sedang aktif + 50 panggilan terakhir
+                  (hanya waktu, durasi, jenis peserta; ISI PERCAKAPAN TIDAK
+                  PERNAH DISIMPAN)
+ Cadangan data  : unduh seluruh kamus (JSON) & pulihkan dari berkas
 
 
 5. ALUR KERJA SISTEM
@@ -137,6 +156,10 @@ Keduanya cukup membuka browser, tanpa instal aplikasi.
 7. TEKNOLOGI
 ------------
  Frontend    : React 18 + TypeScript + Vite
+ Tampilan    : terang & formal-ramah, font Atkinson Hyperlegible (dibuat
+               Braille Institute untuk keterbacaan) + Schibsted Grotesk,
+               satu warna aksi hijau tua, kontras sesuai WCAG AA,
+               subtitle gaya siaran TV (putih di atas hitam)
  AI tangan   : MediaPipe Tasks Vision (Hand Landmarker), di-host sendiri
  Pengenal    : kNN + streaming DTW (ditulis sendiri, TypeScript)
  Suara       : Web Speech API (SpeechRecognition id-ID & speechSynthesis)
@@ -159,8 +182,16 @@ Keduanya cukup membuka browser, tanpa instal aplikasi.
    recorder    TEXT     nama anggota tim yang merekam
    created_at  INTEGER
 
- Ruang panggilan TIDAK disimpan di database (hanya di memori server selama
- panggilan berlangsung): lebih privat dan ringan.
+ Tabel users (akun tim)
+   id, username (unik), name, role ('admin' | 'tim'), pass_hash (scrypt),
+   active, created_at, last_login
+ Tabel sessions (sesi login)
+   token_hash (SHA-256 dari token cookie), user_id -> users.id, expires_at
+ Tabel calls (log panggilan, tanpa isi percakapan)
+   id, room, roles (mis. "dengar+tuli"), started_at, ended_at
+
+ Relasi: users 1..n sessions. samples.recorder berisi nama anggota tim.
+ Isi percakapan (teks, suara, video) TIDAK pernah disimpan.
 
 
 9. API & PROTOKOL (RINGKAS)
@@ -169,8 +200,12 @@ Keduanya cukup membuka browser, tanpa instal aplikasi.
  POST /api/rooms                buat kode ruang
  GET  /api/signs                daftar isyarat + jumlah contoh
  GET  /api/signs/data           semua contoh (dengan ETag/cache)
- POST /api/signs/samples        simpan contoh baru  (butuh PIN tim)
- DEL  /api/signs/samples/:id    hapus contoh        (butuh PIN tim)
+ POST /api/auth/login | logout  masuk / keluar akun tim
+ POST /api/signs/samples        simpan contoh baru  (akun tim)
+ DEL  /api/signs/samples/:id    hapus contoh        (akun tim)
+ GET  /api/admin/stats | calls | users | export      (admin)
+ POST /api/admin/users | import, PATCH /api/admin/users/:id,
+ PATCH|DEL /api/admin/labels/:label                  (admin)
  WS   /ws   pesan: join, signal (SDP/ICE), caption, state, leave
 
 
@@ -219,10 +254,11 @@ Keduanya cukup membuka browser, tanpa instal aplikasi.
  3. Video call tersambung. Pengguna Dengar cukup BERBICARA: teks muncul
     di layar Tuli dan dieja sebagai isyarat.
  4. Pengguna Tuli: klik frasa cepat / ketik -> dibacakan di sisi Dengar.
- 5. Untuk isyarat sungguhan: buka https://rwsys.my.id/rekam (PIN tim),
+ 5. Untuk isyarat sungguhan: klik "Masuk tim", login, buka Studio rekam,
     rekam beberapa huruf (mis. A, B, C, 5x masing-masing) dan beberapa
-    kata (mis. "halo", "terima kasih"). Uji di tab "Uji pengenal AI",
-    lalu coba di video call.
+    kata (mis. "halo", "terima kasih"). Uji di tab "Uji pengenalan",
+    lalu coba di video call. Admin bisa membuat akun untuk tiap anggota
+    tim di halaman Admin > Akun tim.
  Tips: cahaya terang, tangan terlihat jelas di kamera, latar tidak ramai.
  Untuk menguji jalur TURN: tambahkan ?relay=1 di akhir tautan ruang.
 ===============================================================================

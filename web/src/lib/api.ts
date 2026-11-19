@@ -1,51 +1,79 @@
+import { useEffect, useState } from 'react';
 import type { Sample } from './recognizer';
 import type { Frame } from './hands';
 
-export interface SignInfo { label: string; kind: 'static' | 'dynamic'; samples: number; updated_at: number }
-
-const PIN_KEY = 'rw.pin';
-export const getPin = () => localStorage.getItem(PIN_KEY) || '';
-export const setPin = (p: string) => localStorage.setItem(PIN_KEY, p);
+export interface SignInfo { label: string; kind: 'static' | 'dynamic'; samples: number; updated_at: number; recorders: string[] }
+export interface User { id: number; username: string; name: string; role: 'admin' | 'tim' }
 
 async function j<T>(r: Response): Promise<T> {
   const body = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error(body.error || `HTTP ${r.status}`), { status: r.status });
   return body as T;
 }
+const json = (method: string, body?: unknown): RequestInit => ({
+  method, headers: body === undefined ? {} : { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body),
+});
 
 export const api = {
   createRoom: () => fetch('/api/rooms', { method: 'POST' }).then((r) => j<{ code: string }>(r)),
   signs: () => fetch('/api/signs').then((r) => j<{ version: number; signs: SignInfo[] }>(r)),
-  checkPin: (pin: string) => fetch('/api/pin', { method: 'POST', headers: { 'x-team-pin': pin } }).then((r) => r.ok),
-  addSample: (s: { label: string; kind: 'static' | 'dynamic'; frames: Frame[]; recorder: string }) =>
-    fetch('/api/signs/samples', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-team-pin': getPin() },
-      body: JSON.stringify(s),
-    }).then((r) => j<{ id: number; version: number }>(r)),
-  deleteSample: (id: number) =>
-    fetch(`/api/signs/samples/${id}`, { method: 'DELETE', headers: { 'x-team-pin': getPin() } }).then((r) => j(r)),
-  deleteLabel: (label: string) =>
-    fetch(`/api/signs/label/${encodeURIComponent(label)}`, { method: 'DELETE', headers: { 'x-team-pin': getPin() } }).then((r) => j(r)),
+  samplesFor: (label: string) => fetch(`/api/signs/label/${encodeURIComponent(label)}`).then((r) => j<{ samples: Sample[] }>(r)),
+  addSample: (s: { label: string; kind: 'static' | 'dynamic'; frames: Frame[] }) => fetch('/api/signs/samples', json('POST', s)).then((r) => j<{ id: number }>(r)),
+  deleteSample: (id: number) => fetch(`/api/signs/samples/${id}`, { method: 'DELETE' }).then((r) => j(r)),
+
+  login: (username: string, password: string) => fetch('/api/auth/login', json('POST', { username, password })).then((r) => j<{ user: User }>(r)),
+  logout: () => fetch('/api/auth/logout', { method: 'POST' }).then((r) => j(r)),
+  me: () => fetch('/api/auth/me').then((r) => (r.ok ? r.json().then((b) => b.user as User) : null)),
+  changePassword: (current: string, next: string) => fetch('/api/auth/password', json('POST', { current, next })).then((r) => j(r)),
+
+  admin: {
+    stats: () => fetch('/api/admin/stats').then((r) => j<AdminStats>(r)),
+    calls: () => fetch('/api/admin/calls').then((r) => j<AdminCalls>(r)),
+    users: () => fetch('/api/admin/users').then((r) => j<{ users: AdminUser[] }>(r)),
+    addUser: (u: { username: string; name: string; role: 'admin' | 'tim'; password: string }) => fetch('/api/admin/users', json('POST', u)).then((r) => j(r)),
+    updateUser: (id: number, f: Partial<{ name: string; role: string; active: boolean; password: string }>) => fetch(`/api/admin/users/${id}`, json('PATCH', f)).then((r) => j(r)),
+    updateLabel: (label: string, f: { label?: string; kind?: 'static' | 'dynamic' }) => fetch(`/api/admin/labels/${encodeURIComponent(label)}`, json('PATCH', f)).then((r) => j(r)),
+    deleteLabel: (label: string) => fetch(`/api/admin/labels/${encodeURIComponent(label)}`, { method: 'DELETE' }).then((r) => j(r)),
+    importData: (data: unknown) => fetch('/api/admin/import', json('POST', data)).then((r) => j<{ imported: number }>(r)),
+  },
 };
 
-// Kamus isyarat di-cache di memori; dimuat ulang hanya jika versi di server berubah (ETag).
+export interface CallStat { n: number; avg_ms: number; total_ms: number }
+export interface AdminStats {
+  labels: number; samples: number; lettersDone: number; lettersAny: number; words: number;
+  recorders: { name: string; n: number }[]; liveRooms: number; liveClients: number; callsToday: CallStat; calls7d: CallStat;
+}
+export interface AdminCalls {
+  live: { code: string; peers: { name: string; role: string; since: number }[] }[];
+  recent: { id: number; room: string; roles: string; started_at: number; ended_at: number | null }[];
+}
+export interface AdminUser { id: number; username: string; name: string; role: 'admin' | 'tim'; active: number; created_at: number; last_login: number | null; samples: number }
+
+// ---- status login (dibagi ke semua komponen) ----
+let me: User | null | undefined;
+const meListeners = new Set<(u: User | null) => void>();
+export function setMe(u: User | null) { me = u; meListeners.forEach((f) => f(u)); }
+export function useMe(): User | null | undefined {
+  const [u, setU] = useState(me);
+  useEffect(() => {
+    meListeners.add(setU);
+    if (me === undefined) api.me().then(setMe).catch(() => setMe(null));
+    return () => { meListeners.delete(setU); };
+  }, []);
+  return u;
+}
+
+// ---- kamus isyarat di-cache; dimuat ulang hanya jika versi berubah (ETag) ----
 let cache: { version: number; samples: Sample[] } | null = null;
 let etag = '';
-const listeners = new Set<() => void>();
-
-export async function loadSamples(force = false): Promise<Sample[]> {
-  const r = await fetch('/api/signs/data', { headers: !force && etag ? { 'if-none-match': etag } : {} });
+export async function loadSamples(): Promise<Sample[]> {
+  const r = await fetch('/api/signs/data', { headers: etag ? { 'if-none-match': etag } : {} });
   if (r.status === 304 && cache) return cache.samples;
   const data = await j<{ version: number; samples: Sample[] }>(r);
   etag = r.headers.get('etag') || '';
   cache = data;
-  listeners.forEach((f) => f());
   return data.samples;
 }
-
-export const cachedSamples = () => cache?.samples ?? [];
-export function onSamplesChanged(f: () => void) { listeners.add(f); return () => listeners.delete(f); }
 
 /** Kosakata yang disarankan untuk direkam tim (BISINDO). */
 export const SUGGESTED = {
@@ -54,3 +82,10 @@ export const SUGGESTED = {
     'kapan', 'bagaimana', 'baik', 'sakit', 'makan', 'minum', 'rumah', 'sekolah', 'kerja', 'teman', 'senang', 'sedih',
     'tunggu', 'paham', 'tidak paham', 'ulangi', 'pelan-pelan', 'selamat pagi', 'sampai jumpa'],
 };
+export const TARGET_SAMPLES = 8;
+
+export const fmtDur = (ms: number) => {
+  const s = Math.round(ms / 1000);
+  return s < 60 ? `${s} dtk` : `${Math.floor(s / 60)} mnt ${s % 60} dtk`;
+};
+export const fmtTime = (t: number | null) => (t ? new Date(t).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' }) : '-');

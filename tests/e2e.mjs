@@ -17,7 +17,8 @@ async function user(name, role, viewport) {
 }
 const home = await user('Tamu', 'dengar', { width: 1366, height: 820 });
 await home.goto(BASE + '/');
-await home.screenshot({ path: `${out}/1-home.png` });
+await home.screenshot({ path: `${out}/1-home.png`, fullPage: true });
+const mob = await user('m', 'dengar', { width: 390, height: 844 }); await mob.goto(BASE + '/'); await mob.screenshot({ path: `${out}/1b-home-mobile.png`, fullPage: true }); await mob.close();
 await home.getByRole('button', { name: /Buat ruang baru/ }).click();
 await home.waitForURL(/\/r\//);
 const roomUrl = home.url() + (relay ? '?relay=1' : '');
@@ -47,6 +48,18 @@ await dengar.screenshot({ path: `${out}/4-call-dengar-mobile.png` });
 await dengar.screenshot({ path: `${out}/5-call-dengar-mobile-full.png`, fullPage: true });
 const p3 = await user('x', 'dengar', { width: 1366, height: 820 });
 await p3.goto(BASE + '/kamus'); await p3.waitForTimeout(1500); await p3.screenshot({ path: `${out}/6-kamus.png` });
-await p3.goto(BASE + '/rekam'); await p3.waitForTimeout(1000); await p3.screenshot({ path: `${out}/7-rekam-pin.png` });
+await p3.goto(BASE + '/masuk?ke=/admin'); await p3.waitForTimeout(800); await p3.screenshot({ path: `${out}/7-login.png` });
+if (process.env.ADMIN_PASSWORD) {
+  await p3.getByLabel('Nama pengguna').fill('admin');
+  await p3.getByLabel('Kata sandi').fill(process.env.ADMIN_PASSWORD);
+  await p3.getByRole('button', { name: 'Masuk' }).click();
+  await p3.waitForURL(/\/admin/);
+  await p3.waitForTimeout(1200); await p3.screenshot({ path: `${out}/8-admin.png`, fullPage: true });
+  for (const [tab, f] of [['Akun tim', '9-admin-tim'], ['Panggilan', '10-admin-calls'], ['Kamus', '11-admin-kamus']]) {
+    await p3.getByRole('tab', { name: tab }).click(); await p3.waitForTimeout(800); await p3.screenshot({ path: `${out}/${f}.png`, fullPage: true });
+  }
+  await p3.getByRole('tab', { name: 'Ringkasan' }).click(); await p3.waitForTimeout(800); await p3.screenshot({ path: `${out}/8-admin.png`, fullPage: true });
+  await p3.goto(BASE + '/rekam'); await p3.waitForTimeout(3000); await p3.screenshot({ path: `${out}/12-studio.png` });
+}
 console.log('errors:', errors.length ? errors : 'none');
 await browser.close();

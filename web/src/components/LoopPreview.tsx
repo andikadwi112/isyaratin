@@ -17,7 +17,7 @@ export function LoopPreview({ frames, className, playing = true }: { frames: Fra
       const target = t0 + Math.min(el, span);
       let i = frames.findIndex((f, k) => (f.t ?? k * 33) >= target);
       if (i < 0) i = frames.length - 1;
-      ref.current?.draw(frames[i], { view, glow: true });
+      ref.current?.draw(frames[i], { view });
       if (playing) raf = requestAnimationFrame(draw);
     };
     raf = requestAnimationFrame(draw);

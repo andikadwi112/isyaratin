@@ -3,7 +3,6 @@ import { loadSamples } from '../lib/api';
 import type { Sample } from '../lib/recognizer';
 import { LoopPreview } from '../components/LoopPreview';
 import { SignPlayer, type SignPlayerHandle } from '../components/SignPlayer';
-import { Icon } from '../components/Icons';
 import { Link } from '../router';
 
 export function Dictionary() {
@@ -22,31 +21,30 @@ export function Dictionary() {
   const shown = entries.filter((e) => e.label.includes(q.trim().toLowerCase()));
 
   return (
-    <main className="dict">
-      <section className="card try">
+    <main className="page dict">
+      <h1>Kamus isyarat</h1>
+      <section className="try">
         <div>
-          <h2>Coba terjemahkan kalimat ke isyarat</h2>
-          <p className="muted">Ini yang dilihat Teman Tuli saat lawan bicara berbicara. Kata yang ada di kamus diperagakan; sisanya dieja dengan abjad jari.</p>
+          <h2>Coba ubah kalimat jadi isyarat</h2>
+          <p>Seperti inilah ucapan tampil bagi pengguna yang berisyarat. Kata yang ada di kamus diperagakan. Kata lain dieja dengan abjad jari.</p>
           <form className="typebox" onSubmit={(e) => { e.preventDefault(); player.current?.clear(); player.current?.enqueue(text); }}>
             <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Ketik kalimat…" />
-            <button className="btn primary"><Icon name="play" size={16} /> Peragakan</button>
+            <button className="btn primary">Peragakan</button>
           </form>
         </div>
         <SignPlayer ref={player} samples={samples ?? []} className="try-player" />
       </section>
 
       <div className="dict-head">
-        <h2>Kamus Isyarat BISINDO <small className="muted">({entries.length} entri)</small></h2>
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Cari…" className="search" />
+        <h2>Daftar isyarat BISINDO <small className="muted">({entries.length})</small></h2>
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Cari isyarat" className="search" aria-label="Cari isyarat" />
       </div>
       {samples === null ? <div className="spinner" /> : entries.length === 0 ? (
-        <div className="card empty">
-          <p>Kamus masih kosong. Tim bisa mulai merekam isyarat di <Link href="/rekam">Studio Rekam</Link>.</p>
-        </div>
+        <p className="empty">Kamus masih kosong. Isyarat akan muncul di sini setelah tim merekamnya di <Link href="/rekam">studio rekam</Link>.</p>
       ) : (
         <div className="dict-grid">
           {shown.map((s) => (
-            <button key={s.label} className="card dict-card" onClick={() => { player.current?.clear(); player.current?.enqueue(s.label); }}>
+            <button key={s.label} className="dict-card" onClick={() => { player.current?.clear(); player.current?.enqueue(s.label); }}>
               <LoopPreview frames={s.frames} className="dict-canvas" />
               <b>{s.label.length === 1 ? s.label.toUpperCase() : s.label}</b>
               <small className={`tag ${s.kind}`}>{s.kind === 'static' ? 'statis' : 'dinamis'}</small>

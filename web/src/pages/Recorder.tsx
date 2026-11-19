@@ -5,40 +5,27 @@ import { LoopPreview } from '../components/LoopPreview';
 import { Icon } from '../components/Icons';
 import { HandTracker, type Frame } from '../lib/hands';
 import { Recognizer, trimFrames, type Sample } from '../lib/recognizer';
-import { api, getPin, loadSamples, setPin, SUGGESTED, type SignInfo } from '../lib/api';
+import { api, loadSamples, SUGGESTED, TARGET_SAMPLES as TARGET, useMe, type SignInfo } from '../lib/api';
+import { Link } from '../router';
 
 type Phase = 'idle' | 'countdown' | 'recording' | 'review' | 'saving';
-const TARGET = 8; // contoh ideal per isyarat
 
 export function Recorder() {
-  const [pinOk, setPinOk] = useState<boolean | null>(null);
-  useEffect(() => { api.checkPin(getPin()).then(setPinOk).catch(() => setPinOk(false)); }, []);
-  if (pinOk === null) return <div className="center-fill"><div className="spinner" /></div>;
-  if (!pinOk) return <PinGate onOk={() => setPinOk(true)} />;
-  return <Studio />;
+  const me = useMe();
+  if (me === undefined) return <div className="center-fill"><div className="spinner" aria-label="Memuat" /></div>;
+  if (!me) {
+    return (
+      <main className="page narrow">
+        <h1>Studio rekam</h1>
+        <p>Studio rekam khusus anggota tim yang merekam contoh isyarat. Silakan masuk dengan akun tim.</p>
+        <Link href="/masuk?ke=/rekam" className="btn primary">Masuk tim</Link>
+      </main>
+    );
+  }
+  return <Studio name={me.name} />;
 }
 
-function PinGate({ onOk }: { onOk(): void }) {
-  const [pin, setP] = useState('');
-  const [err, setErr] = useState('');
-  return (
-    <main className="narrow">
-      <form className="card pin-card" onSubmit={async (e) => {
-        e.preventDefault();
-        if (await api.checkPin(pin)) { setPin(pin); onOk(); } else setErr('PIN salah');
-      }}>
-        <span className="feature-ic"><Icon name="shield" /></span>
-        <h2>Studio Rekam (khusus tim)</h2>
-        <p className="muted">Masukkan PIN tim untuk merekam isyarat baru.</p>
-        <input className="pin-input" value={pin} onChange={(e) => setP(e.target.value)} inputMode="numeric" placeholder="PIN" autoFocus />
-        {err && <p className="error">{err}</p>}
-        <button className="btn primary lg">Masuk</button>
-      </form>
-    </main>
-  );
-}
-
-function Studio() {
+function Studio({ name }: { name: string }) {
   const video = useRef<HTMLVideoElement>(null);
   const overlay = useRef<HandCanvasHandle>(null);
   const buf = useRef<Frame[] | null>(null);
@@ -51,7 +38,6 @@ function Studio() {
   const [kind, setKind] = useState<'static' | 'dynamic'>('static');
   const [duration, setDuration] = useState(2500);
   const [batch, setBatch] = useState(1);
-  const [recorder, setRecorder] = useState(() => localStorage.getItem('rw.recorder') || '');
   const [phase, setPhase] = useState<Phase>('idle');
   const [count, setCount] = useState(0);
   const [left, setLeft] = useState(0);
@@ -129,14 +115,13 @@ function Studio() {
   const save = async (frames: Frame[]) => {
     setPhase('saving');
     try {
-      await api.addSample({ label: label.trim().toLowerCase(), kind, frames, recorder });
+      await api.addSample({ label: label.trim().toLowerCase(), kind, frames });
       return true;
     } catch (e: any) { setMsg(`Gagal menyimpan: ${e.message}`); return false; }
   };
 
   const start = async () => {
     if (!label.trim()) { setMsg('Isi label isyarat dulu'); return; }
-    localStorage.setItem('rw.recorder', recorder);
     setMsg(''); setTake(null);
     if (batch === 1) {
       const fr = await recordOnce();
@@ -168,7 +153,7 @@ function Studio() {
   }, [signs]);
 
   const openInspect = async (l: string) => {
-    const r = await fetch(`/api/signs/label/${encodeURIComponent(l)}`).then((x) => x.json());
+    const r = await api.samplesFor(l);
     setInspect({ label: l, samples: r.samples });
   };
 
@@ -179,35 +164,35 @@ function Studio() {
       <section className="studio-cam">
         <div className="tabs">
           <button className={tab === 'rekam' ? 'on' : ''} onClick={() => setTab('rekam')}>Rekam isyarat</button>
-          <button className={tab === 'uji' ? 'on' : ''} onClick={() => { setTab('uji'); recognizer.resetState(); }}>Uji pengenal AI</button>
+          <button className={tab === 'uji' ? 'on' : ''} onClick={() => { setTab('uji'); recognizer.resetState(); }}>Uji pengenalan</button>
         </div>
         <div className={`cam-box ${phase}`}>
           <video ref={video} autoPlay playsInline muted />
           <HandCanvas ref={overlay} className="local-overlay" />
-          {!ready && !camErr && <div className="cam-msg"><div className="spinner" /> Memuat kamera & model AI…</div>}
+          {!ready && !camErr && <div className="cam-msg"><div className="spinner" aria-hidden="true" /> Menyiapkan kamera dan pendeteksi tangan…</div>}
           {camErr && <div className="cam-msg error">{camErr}</div>}
           {phase === 'countdown' && <div className="countdown">{count}</div>}
-          {phase === 'recording' && <div className="rec-badge"><i /> MEREKAM “{label}”</div>}
+          {phase === 'recording' && <div className="rec-badge"><i /> Merekam “{label}”</div>}
           {left > 0 && <div className="batch-badge">sisa {left}×</div>}
-          <span className={`hand-ind ${hands ? 'on' : ''}`}><Icon name="hand" size={16} /> {hands ? 'tangan terdeteksi' : 'tidak ada tangan'}</span>
+          <span className={`hand-ind ${hands ? 'on' : ''}`}><Icon name="hand" size={16} /> {hands ? 'Tangan terlihat' : 'Tangan belum terlihat'}</span>
         </div>
 
         {tab === 'rekam' ? (
-          <div className="card rec-form">
+          <div className="box rec-form">
             <div className="grid2">
               <label className="field">
                 <span>Label isyarat (huruf / kata)</span>
                 <input value={label} onChange={(e) => pickLabel(e.target.value.toLowerCase())} list="sugg" placeholder="mis. a, halo, terima kasih" disabled={busy} />
                 <datalist id="sugg">{[...SUGGESTED.huruf, ...SUGGESTED.kata].map((s) => <option key={s} value={s} />)}</datalist>
               </label>
-              <label className="field">
-                <span>Nama perekam</span>
-                <input value={recorder} onChange={(e) => setRecorder(e.target.value)} placeholder="nama anggota tim" disabled={busy} />
-              </label>
+              <div className="field">
+                <span>Perekam</span>
+                <p className="static-val">{name}</p>
+              </div>
             </div>
             <div className="seg">
               <button className={kind === 'static' ? 'on' : ''} onClick={() => setKind('static')} disabled={busy}>
-                <b>Statis</b><small>pose diam (abjad jari)</small>
+                <b>Statis</b><small>pose diam, mis. abjad jari</small>
               </button>
               <button className={kind === 'dynamic' ? 'on' : ''} onClick={() => setKind('dynamic')} disabled={busy}>
                 <b>Dinamis</b><small>kata dengan gerakan</small>
@@ -247,18 +232,18 @@ function Studio() {
             )}
             {msg && <p className="small note">{msg}</p>}
             <p className="muted small">
-              Tips: rekam 5–10 contoh per isyarat, variasikan posisi & jarak tangan sedikit, minta beberapa anggota tim ikut merekam
-              agar AI mengenali banyak gaya tangan. Mulai isyarat setelah hitungan mundur selesai.
+              Rekam 5 sampai 10 contoh untuk tiap isyarat. Geser sedikit posisi dan jarak tanganmu di setiap contoh, dan ajak
+              anggota tim lain ikut merekam supaya pengenalan cocok untuk banyak gaya tangan.
             </p>
           </div>
         ) : (
-          <div className="card rec-form">
-            <h3>Uji pengenal (dari {signs.length} isyarat tersimpan)</h3>
+          <div className="box rec-form">
+            <h2 className="ph">Uji pengenalan ({signs.length} isyarat tersimpan)</h2>
             <div className="guess"><span>Pose terdekat: <b>{live.staticBest?.label.toUpperCase() ?? '-'}</b> <small className="muted">jarak {live.staticBest?.dist.toFixed(3) ?? '-'} / ambang {recognizer.thrStatic.toFixed(3)}</small></span></div>
             <div className="guess"><span>Gerakan terdekat: <b>{live.dynBest?.label ?? '-'}</b> <small className="muted">biaya {live.dynBest?.cost.toFixed(3) ?? '-'} / ambang {recognizer.thrDyn.toFixed(3)}</small></span></div>
             <div className="hold wide"><i style={{ width: `${live.holdProgress * 100}%` }} /></div>
             <div className="events">
-              {events.length === 0 && <p className="muted small">Peragakan isyarat yang sudah direkam…</p>}
+              {events.length === 0 && <p className="muted small">Peragakan isyarat yang sudah direkam. Hasilnya muncul di sini.</p>}
               {events.map((e) => (
                 <span key={e.at} className={`chip ${e.kind}`}>{e.label} <small>{Math.round(Math.max(0, e.score) * 100)}%</small></span>
               ))}
@@ -268,8 +253,8 @@ function Studio() {
       </section>
 
       <aside className="studio-side">
-        <div className="card">
-          <h3>Abjad jari BISINDO <small className="muted">({SUGGESTED.huruf.filter((h) => (counts.get(h) || 0) >= TARGET).length}/26 lengkap)</small></h3>
+        <div className="side-sec">
+          <h3>Abjad jari <small className="muted">({SUGGESTED.huruf.filter((h) => (counts.get(h) || 0) >= TARGET).length}/26 lengkap)</small></h3>
           <div className="chips">
             {SUGGESTED.huruf.map((h) => {
               const c = counts.get(h) || 0;
@@ -281,7 +266,7 @@ function Studio() {
             })}
           </div>
         </div>
-        <div className="card">
+        <div className="side-sec">
           <h3>Kosakata dasar</h3>
           <div className="chips">
             {SUGGESTED.kata.map((k) => {
@@ -294,7 +279,7 @@ function Studio() {
             })}
           </div>
         </div>
-        <div className="card">
+        <div className="side-sec">
           <h3>Tersimpan <button className="icon-btn" onClick={refresh} title="Muat ulang"><Icon name="refresh" size={16} /></button></h3>
           {signs.length === 0 && <p className="muted small">Belum ada rekaman.</p>}
           <div className="saved">
@@ -309,7 +294,7 @@ function Studio() {
 
       {inspect && (
         <div className="modal" onClick={() => setInspect(null)}>
-          <div className="card modal-card" onClick={(e) => e.stopPropagation()}>
+          <div className="box modal-card" onClick={(e) => e.stopPropagation()}>
             <h3>“{inspect.label}” · {inspect.samples.length} contoh</h3>
             <div className="sample-grid">
               {inspect.samples.map((s) => (
@@ -325,10 +310,6 @@ function Studio() {
               ))}
             </div>
             <div className="row">
-              <button className="btn danger sm" onClick={async () => {
-                if (!confirm(`Hapus semua contoh "${inspect.label}"?`)) return;
-                await api.deleteLabel(inspect.label); setInspect(null); refresh();
-              }}><Icon name="trash" size={14} /> Hapus semua</button>
               <button className="btn sm" onClick={() => setInspect(null)}>Tutup</button>
             </div>
           </div>

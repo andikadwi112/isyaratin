@@ -1,4 +1,4 @@
-# Ruang Wicara (RWSYS)
+# Isyaratin (RWSYS)
 
 Video call dua arah BISINDO ⇄ suara — https://rwsys.my.id. Konsep lengkap: `docs/KONSEP-APLIKASI.txt`.
 

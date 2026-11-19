@@ -30,6 +30,11 @@ const P: Record<string, string> = {
   sparkle: 'M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z',
   shield: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z',
   bolt: 'M13 2L3 14h9l-1 8 10-12h-9z',
+  logout: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4 M16 17l5-5-5-5 M21 12H9',
+  download: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3',
+  upload: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M17 8l-5-5-5 5 M12 3v12',
+  edit: 'M12 20h9 M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z',
+  close: 'M18 6L6 18 M6 6l12 12',
 };
 
 export function Icon({ name, size = 20, ...rest }: { name: keyof typeof P | string; size?: number } & SVGProps<SVGSVGElement>) {
@@ -37,18 +42,6 @@ export function Icon({ name, size = 20, ...rest }: { name: keyof typeof P | stri
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}
       strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...rest}>
       {(P[name] || '').split(' M').map((d, i) => <path key={i} d={i ? 'M' + d : d} />)}
-    </svg>
-  );
-}
-
-export function Logo({ size = 30 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden="true">
-      <defs>
-        <linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#22d3ee" /><stop offset="1" stopColor="#8b5cf6" /></linearGradient>
-      </defs>
-      <rect width="64" height="64" rx="16" fill="url(#lg)" />
-      <path d="M22 44V26a3 3 0 0 1 6 0v10V20a3 3 0 0 1 6 0v16V22a3 3 0 0 1 6 0v16-8a3 3 0 0 1 6 0v10c0 7-5 12-12 12h-2c-5 0-8-2-10-6l-5-8a3 3 0 0 1 5-3z" fill="#fff" />
     </svg>
   );
 }
