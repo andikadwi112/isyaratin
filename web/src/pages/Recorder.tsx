@@ -44,6 +44,7 @@ function Studio({ name }: { name: string }) {
   const [left, setLeft] = useState(0);
   const [take, setTake] = useState<Frame[] | null>(null);
   const [msg, setMsg] = useState('');
+  const [hint, setHint] = useState('');
   const [signs, setSigns] = useState<SignInfo[]>([]);
   const [tab, setTab] = useState<'rekam' | 'uji'>('rekam');
   const [inspect, setInspect] = useState<{ label: string; samples: Sample[] } | null>(null);
@@ -117,7 +118,9 @@ function Studio({ name }: { name: string }) {
     const withHands = frames.filter((f) => f.l || f.r).length;
     if (withHands < (kind === 'static' ? 8 : 10)) { setMsg('Tangan kurang terdeteksi. Pastikan tangan terlihat jelas & cahaya cukup.'); return null; }
     const t0 = frames[0].t ?? 0;
-    return frames.map((f) => ({ ...f, t: (f.t ?? 0) - t0 }));
+    const out = frames.map((f) => ({ ...f, t: (f.t ?? 0) - t0 }));
+    setHint(qualityHint(out, kind));
+    return out;
   };
 
   const save = async (frames: Frame[]) => {
@@ -130,7 +133,7 @@ function Studio({ name }: { name: string }) {
 
   const start = async () => {
     if (!label.trim()) { setMsg('Isi label isyarat dulu'); return; }
-    setMsg(''); setTake(null);
+    setMsg(''); setHint(''); setTake(null);
     abort.current = false;
     if (batch === 1) {
       const fr = await recordOnce();
@@ -243,6 +246,7 @@ function Studio({ name }: { name: string }) {
             )}
             {left > 0 && <button className="btn danger" onClick={() => { abort.current = true; }}>Berhenti merekam</button>}
             {msg && <p className="small note" role="status">{msg}</p>}
+            {hint && <p className="warn small" role="status">{hint}</p>}
             <p className="muted small">
               Rekam 5 sampai 10 contoh untuk tiap isyarat. Geser sedikit posisi dan jarak tanganmu di setiap contoh, dan ajak
               anggota tim lain ikut merekam supaya pengenalan cocok untuk banyak gaya tangan.
@@ -331,4 +335,25 @@ function Studio({ name }: { name: string }) {
       )}
     </main>
   );
+}
+
+/** Periksa kualitas rekaman: laju kamera & apakah isyarat dinamis benar-benar bergerak. */
+function qualityHint(frames: Frame[], kind: 'static' | 'dynamic'): string {
+  const notes: string[] = [];
+  const dur = (frames[frames.length - 1].t ?? 0) - (frames[0].t ?? 0);
+  const fps = dur > 0 ? (frames.length - 1) / (dur / 1000) : 30;
+  if (fps < 15) notes.push(`Kamera hanya terbaca sekitar ${Math.round(fps)} gambar per detik (ideal 25 sampai 30). Gunakan laptop/HP yang lebih kencang, Chrome terbaru, dan pastikan akselerasi perangkat keras aktif.`);
+  if (kind === 'dynamic') {
+    // rentang gerak pergelangan dibanding ukuran tangan
+    let move = 0;
+    for (const side of ['l', 'r'] as const) {
+      const hs = frames.map((f) => f[side]).filter(Boolean) as number[][];
+      if (hs.length < 2) continue;
+      const size = Math.hypot(hs[0][27] - hs[0][0], hs[0][28] - hs[0][1]) || 0.1;
+      const xs = hs.map((h) => h[0]), ys = hs.map((h) => h[1]);
+      move = Math.max(move, Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) / size);
+    }
+    if (move < 0.6) notes.push('Tangan hampir tidak bergerak di rekaman ini. Jika isyaratnya memang pose diam, pilih jenis "Statis". Jika ada gerakannya, ulangi dan peragakan gerakannya dengan jelas.');
+  }
+  return notes.join(' ');
 }
