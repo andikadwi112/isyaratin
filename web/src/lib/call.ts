@@ -69,7 +69,7 @@ export class CallSession {
 
   start() { this.connectWs(); }
 
-  private setStatus(s: CallStatus) { this.status = s; this.h.status(s); }
+  private setStatus(s: CallStatus) { if (s !== this.status) this.note(`status ${s}`); this.status = s; this.h.status(s); }
 
   private connectWs() {
     if (this.closed) return;
@@ -230,6 +230,7 @@ export class CallSession {
 
     const remote = new MediaStream();
     pc.ontrack = (e) => {
+      this.note(`ontrack ${e.track.kind}`);
       if (!remote.getTracks().includes(e.track)) remote.addTrack(e.track);
       e.track.onunmute = () => this.h.remoteStream(remote);
       this.h.remoteStream(remote);
@@ -323,6 +324,7 @@ export class CallSession {
         // siap menerima offer jika tidak sedang membuat offer DAN (stabil ATAU sedang memasang jawaban)
         const readyForOffer = !this.makingOffer && (pc.signalingState === 'stable' || this.settingAnswer);
         const collision = description.type === 'offer' && !readyForOffer;
+        this.note(`recv ${description.type}${collision ? ' (tabrakan' + (this.polite ? ', mengalah)' : ', diabaikan)') : ''}`);
         this.ignoreOffer = !this.polite && collision;
         if (this.ignoreOffer) return;
         this.settingAnswer = description.type === 'answer';
@@ -336,7 +338,47 @@ export class CallSession {
         if (!pc.remoteDescription) { this.pendingCandidates.push(candidate); return; }
         try { await pc.addIceCandidate(candidate); } catch (e) { if (!this.ignoreOffer) throw e; }
       }
-    } catch (e) { console.warn('signal', e); }
+    } catch (e) { console.warn('signal', e); this.note(`signal error ${String((e as any)?.name || e)}`); }
+  }
+
+  /** catatan kejadian penting (untuk telemetri) */
+  private events: string[] = [];
+  note(ev: string) {
+    const t = new Date().toTimeString().slice(0, 8);
+    this.events.push(`${t} ${ev}`);
+    if (this.events.length > 30) this.events.shift();
+  }
+
+  /** Ringkasan teknis panggilan (tanpa gambar/suara/teks percakapan), dikirim berkala ke server. */
+  async telemetry(extra: Record<string, unknown>) {
+    const pc = this.pc;
+    const d: Record<string, unknown> = {
+      status: this.status, polite: this.polite, peer: this.peer?.role ?? null,
+      ws: this.ws?.readyState ?? -1, ...extra,
+      local: this.local.getTracks().map((t) => `${t.kind}:${t.readyState}${t.enabled ? '' : ':off'}${t.muted ? ':muted' : ''}`),
+      events: this.events.splice(0),
+    };
+    if (pc) {
+      d.pc = { conn: pc.connectionState, ice: pc.iceConnectionState, sig: pc.signalingState };
+      d.tx = pc.getTransceivers().map((t) => `${t.mid ?? '-'}:${t.receiver.track.kind}:${t.direction}/${t.currentDirection ?? '-'}:${t.sender.track ? t.sender.track.readyState : 'none'}`);
+      try {
+        const rep = await pc.getStats();
+        const byId = new Map<string, any>(); rep.forEach((r: any) => byId.set(r.id, r));
+        let pair: any = null;
+        rep.forEach((r: any) => { if (r.type === 'transport' && r.selectedCandidatePairId) pair = byId.get(r.selectedCandidatePairId); });
+        if (pair) {
+          const lc = byId.get(pair.localCandidateId), rc = byId.get(pair.remoteCandidateId);
+          d.path = `${lc?.candidateType}/${lc?.protocol}${lc?.relayProtocol ? '(' + lc.relayProtocol + ')' : ''} -> ${rc?.candidateType}/${rc?.protocol} rtt=${pair.currentRoundTripTime != null ? Math.round(pair.currentRoundTripTime * 1000) : '?'}ms`;
+        }
+        const out: string[] = [], inn: string[] = [];
+        rep.forEach((r: any) => {
+          if (r.type === 'outbound-rtp') out.push(`${r.kind}:${r.bytesSent}B${r.kind === 'video' ? ` ${r.frameWidth ?? 0}x${r.frameHeight ?? 0}@${r.framesPerSecond ?? 0} enc=${r.framesEncoded ?? 0} lim=${r.qualityLimitationReason ?? '-'}` : ''}`);
+          if (r.type === 'inbound-rtp') inn.push(`${r.kind}:${r.bytesReceived}B${r.kind === 'video' ? ` ${r.frameWidth ?? 0}x${r.frameHeight ?? 0}@${r.framesPerSecond ?? 0} dec=${r.framesDecoded ?? 0} drop=${r.framesDropped ?? 0} pli=${r.pliCount ?? 0}` : ` lost=${r.packetsLost ?? 0}`}`);
+        });
+        d.out = out; d.in = inn;
+      } catch { /* */ }
+    }
+    this.sendWs({ type: 'telemetry', data: d });
   }
 
   private startStats() {

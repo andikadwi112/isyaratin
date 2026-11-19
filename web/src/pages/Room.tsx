@@ -243,6 +243,20 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
     return () => clearInterval(iv);
   }, [streamReady, refreshMicLive]);
 
+  // telemetri panggilan untuk diagnosis jarak jauh (angka teknis saja)
+  const telRef = useRef({} as Record<string, unknown>);
+  telRef.current = { remoteHasVideo, hasRemote, needTap, mediaIssue, peerState, sigOnline, role, mic, cam };
+  useEffect(() => {
+    if (!peer) return;
+    const send = () => {
+      const v = remoteV.current;
+      callRef.current?.telemetry({ ...telRef.current, remoteVideo: v ? `${v.videoWidth}x${v.videoHeight} paused=${v.paused} rs=${v.readyState}` : '-', vis: document.visibilityState });
+    };
+    const first = window.setTimeout(send, 3000);
+    const iv = window.setInterval(send, 10_000);
+    return () => { clearTimeout(first); clearInterval(iv); };
+  }, [peer]);
+
   const stallRef = useRef(0);
   useEffect(() => {
     if (status !== 'connected' || !stats) return;

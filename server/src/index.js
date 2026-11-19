@@ -500,6 +500,15 @@ function onMessage(ws, raw) {
     return;
   }
 
+  // telemetri panggilan (maks. 1 per 4 detik per koneksi, maks. 8 KB)
+  if (msg.type === 'telemetry' && ws.room && ws.info) {
+    if (now - (ws.lastTel || 0) < 4000) return;
+    ws.lastTel = now;
+    const data = JSON.stringify(msg.data ?? {});
+    if (data.length > 8192) return;
+    try { db.telAdd(ws.room, ws.clientId || null, ws.info.name, ws.info.role, ws.ua, data); } catch (e) { log('telemetry', e); }
+    return;
+  }
   if (msg.type === 'ice' && ws.room) return sendWs(ws, { type: 'ice', iceServers: turnCredentials() });
   // ganti peran di tengah panggilan
   if (msg.type === 'role' && ws.room && ws.info) {
@@ -530,7 +539,8 @@ function onMessage(ws, raw) {
   }
 }
 
-wss.on('connection', (ws) => {
+wss.on('connection', (ws, req) => {
+  ws.ua = str(req?.headers?.['user-agent'], 300);
   ws.id = crypto.randomBytes(6).toString('hex');
   ws.alive = true;
   ws.tokens = MSG_BURST;
@@ -549,6 +559,8 @@ wss.on('connection', (ws) => {
   });
   ws.on('error', () => { /* 'close' menyusul */ });
 });
+
+setInterval(() => { try { db.telPrune(); } catch { /* */ } }, 3600_000).unref();
 
 const hb = setInterval(() => {
   for (const ws of wss.clients) {

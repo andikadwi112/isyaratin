@@ -48,6 +48,18 @@ export function openDb(file) {
       ended_at   INTEGER
     );
     CREATE INDEX IF NOT EXISTS calls_started ON calls(started_at);
+    -- telemetri panggilan: ringkasan teknis berkala tiap peserta (tanpa gambar/suara/isi percakapan)
+    CREATE TABLE IF NOT EXISTS telemetry (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      room       TEXT NOT NULL,
+      client     TEXT,
+      name       TEXT,
+      role       TEXT,
+      ua         TEXT,
+      data       TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS telemetry_room ON telemetry(room, created_at);
     -- laporan halaman "Cek perangkat" (tanpa gambar/suara, hanya hasil uji)
     CREATE TABLE IF NOT EXISTS diag (
       id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -104,6 +116,8 @@ export function openDb(file) {
     callStats: db.prepare(`SELECT COUNT(*) AS n, COALESCE(AVG(ended_at - started_at), 0) AS avg_ms,
                            COALESCE(SUM(ended_at - started_at), 0) AS total_ms FROM calls WHERE started_at >= ? AND ended_at IS NOT NULL`),
     closeDangling: db.prepare(`UPDATE calls SET ended_at = started_at WHERE ended_at IS NULL`),
+    telAdd: db.prepare(`INSERT INTO telemetry (room, client, name, role, ua, data, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`),
+    telPrune: db.prepare(`DELETE FROM telemetry WHERE created_at < ?`),
     diagAdd: db.prepare(`INSERT INTO diag (name, ua, summary, results, created_at) VALUES (?, ?, ?, ?, ?)`),
     diagList: db.prepare(`SELECT id, name, ua, summary, results, created_at FROM diag ORDER BY id DESC LIMIT 100`),
     diagPrune: db.prepare(`DELETE FROM diag WHERE id NOT IN (SELECT id FROM diag ORDER BY id DESC LIMIT 500)`),
@@ -170,6 +184,8 @@ export function openDb(file) {
     callsRecent: () => q.callsRecent.all(),
     callStats: (since) => q.callStats.get(since),
     recorders: () => q.recorders.all(),
+    telAdd: (room, client, name, role, ua, data) => q.telAdd.run(room, client, name, role, ua, data, Date.now()),
+    telPrune: () => q.telPrune.run(Date.now() - 14 * 86400_000),
     diagAdd: (name, ua, summary, results) => { q.diagAdd.run(name, ua, summary, results, Date.now()); q.diagPrune.run(); },
     diagList: () => q.diagList.all().map((r) => ({ ...r, results: JSON.parse(r.results) })),
     close: () => db.close(),
