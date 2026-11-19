@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { Role } from '../lib/call';
 import { getProfile, saveProfile, type Profile } from '../lib/profile';
+import { Icon } from './Icons';
 
 const ROLES: { value: Role; title: string; desc: string }[] = [
   { value: 'tuli', title: 'Saya berisyarat', desc: 'Isyaratku diubah jadi teks dan suara. Ucapan lawan bicara tampil sebagai teks dan peragaan isyarat.' },
@@ -12,8 +13,9 @@ export function RolePicker({ role, onChange }: { role: Role; onChange(r: Role): 
     <fieldset className="roles">
       <legend>Cara berkomunikasi</legend>
       {ROLES.map((r) => (
-        <label key={r.value} className={`role ${role === r.value ? 'on' : ''}`}>
+        <label key={r.value} className={`role role-${r.value} ${role === r.value ? 'on' : ''}`}>
           <input type="radio" name="role" value={r.value} checked={role === r.value} onChange={() => onChange(r.value)} />
+          <span className="role-ic" aria-hidden="true"><Icon name={r.value === 'tuli' ? 'hand' : 'mic'} size={26} /></span>
           <span>
             <b>{r.title}</b>
             <small>{r.desc}</small>
@@ -43,7 +45,7 @@ export function ProfileForm({ submitLabel, onSubmit, busy }: { submitLabel: stri
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder="mis. Rani" maxLength={30} autoComplete="nickname" />
       </label>
       <RolePicker role={role} onChange={setRole} />
-      <button className="btn primary" disabled={busy}>{busy ? 'Menyiapkan ruang…' : submitLabel}</button>
+      <button className="btn primary big" disabled={busy}>{busy ? 'Menyiapkan ruang…' : submitLabel}</button>
     </form>
   );
 }

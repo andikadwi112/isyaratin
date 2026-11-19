@@ -15,7 +15,7 @@ export interface DrawOpts {
 }
 
 // kiri hijau, kanan oranye: dua warna yang tetap terbedakan bagi kebanyakan buta warna
-const DEFAULT_COLORS = { l: '#0b6e4f', r: '#d9480f' };
+const DEFAULT_COLORS = { l: '#12a37f', r: '#ff6b4a' };
 
 export function drawFrame(ctx: CanvasRenderingContext2D, f: Frame | null, opts: DrawOpts & { aspect?: number } = {}) {
   const { width: W, height: H } = ctx.canvas;

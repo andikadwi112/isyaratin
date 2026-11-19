@@ -106,8 +106,8 @@ export const SignPlayer = forwardRef<SignPlayerHandle, { samples: Sample[]; clas
           // tidak ada rekaman huruf → kartu huruf
           const W = cv.width, H = cv.height;
           ctx.save();
-          ctx.fillStyle = '#1a1c1e';
-          ctx.font = `700 ${Math.round(H * 0.42)}px 'Schibsted Grotesk', system-ui`;
+          ctx.fillStyle = '#ffd23f';
+          ctx.font = `700 ${Math.round(H * 0.42)}px 'Bricolage Grotesque', system-ui`;
           ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
           ctx.fillText(item.text.toUpperCase(), W / 2, H / 2);
           ctx.restore();

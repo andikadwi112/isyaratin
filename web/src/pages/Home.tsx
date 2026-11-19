@@ -1,5 +1,7 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ProfileForm } from '../components/ProfileForm';
+import { HeroDemo } from '../components/HeroDemo';
+import { Icon } from '../components/Icons';
 import { api } from '../lib/api';
 import { navigate, Link } from '../router';
 
@@ -7,6 +9,7 @@ export function Home() {
   const [busy, setBusy] = useState(false);
   const [code, setCode] = useState('');
   const [err, setErr] = useState('');
+  const startRef = useRef<HTMLElement>(null);
 
   const create = async () => {
     setBusy(true); setErr('');
@@ -22,61 +25,67 @@ export function Home() {
   };
 
   return (
-    <main className="page home">
-      <section className="intro">
-        <div className="intro-text">
-          <h1>Video call untuk teman yang berisyarat dan teman yang berbicara.</h1>
-          <p className="lead">
-            Isyaratin menerjemahkan bahasa isyarat BISINDO menjadi teks dan suara, lalu menerjemahkan ucapan menjadi teks
-            dan peragaan isyarat. Semuanya berjalan di browser, tanpa memasang aplikasi.
-          </p>
-          <ol className="steps">
-            <li><b>Isi nama</b> dan pilih caramu berkomunikasi.</li>
-            <li><b>Buat ruang</b>, lalu kirim tautannya ke lawan bicara.</li>
-            <li><b>Mulai mengobrol.</b> Terjemahan muncul langsung di layar masing-masing.</li>
-          </ol>
-        </div>
-
-        <div className="box start">
-          <h2>Mulai panggilan</h2>
-          <ProfileForm submitLabel="Buat ruang baru" onSubmit={create} busy={busy} />
-          <form className="join" onSubmit={join}>
-            <label className="field">
-              <span>Sudah punya kode ruang?</span>
-              <div className="inline">
-                <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="mis. abc-def-ghi" />
-                <button className="btn">Gabung</button>
-              </div>
-            </label>
-          </form>
-          {err && <p className="error" role="alert">{err}</p>}
+    <main className="home">
+      <section className="hero">
+        <div className="hero-inner">
+          <div className="hero-text">
+            <h1>Ngobrol tanpa sekat, <span className="hl">pakai isyarat</span> atau suara.</h1>
+            <p className="lead">
+              Video call yang menerjemahkan bahasa isyarat BISINDO jadi teks dan suara, lalu ucapan jadi teks dan isyarat.
+              Langsung di browser, tanpa memasang aplikasi.
+            </p>
+            <div className="hero-cta">
+              <button className="btn primary big" onClick={() => startRef.current?.scrollIntoView({ behavior: 'smooth' })}>
+                Mulai panggilan <Icon name="arrow" size={20} />
+              </button>
+              <Link href="/kamus" className="btn ghost big">Lihat kamus isyarat</Link>
+            </div>
+          </div>
+          <HeroDemo />
         </div>
       </section>
 
-      <section className="how">
-        <div>
-          <h2>Untuk yang berisyarat</h2>
-          <ul>
-            <li>Kamera mengenali abjad jari dan kata BISINDO yang ada di kamus.</li>
-            <li>Kalimatmu tampil sebagai teks dan dibacakan di sisi lawan bicara.</li>
-            <li>Ucapan lawan bicara muncul sebagai teks besar dan peragaan tangan.</li>
-            <li>Selalu ada cadangan: frasa cepat dan kolom ketik.</li>
-          </ul>
+      <section className="flows" aria-label="Cara kerja">
+        <div className="flows-inner">
+          <div className="flow-row tuli">
+            <span className="flow-who">Teman yang berisyarat</span>
+            <ol>
+              <li><Icon name="hand" size={22} /> Berisyarat di depan kamera</li>
+              <li><Icon name="keyboard" size={22} /> Isyarat terbaca jadi teks</li>
+              <li><Icon name="speaker" size={22} /> Lawan bicara mendengar suaranya</li>
+            </ol>
+          </div>
+          <div className="flow-row dengar">
+            <span className="flow-who">Teman yang berbicara</span>
+            <ol>
+              <li><Icon name="mic" size={22} /> Bicara seperti biasa</li>
+              <li><Icon name="keyboard" size={22} /> Ucapan muncul jadi teks besar</li>
+              <li><Icon name="hand" size={22} /> Diperagakan sebagai isyarat</li>
+            </ol>
+          </div>
         </div>
-        <div>
-          <h2>Untuk yang berbicara</h2>
-          <ul>
-            <li>Bicara seperti biasa. Ucapanmu diubah jadi teks secara langsung.</li>
-            <li>Isyarat lawan bicara dibacakan dengan suara dan tampil sebagai teks.</li>
-            <li>Paling lancar di Google Chrome atau Microsoft Edge.</li>
-          </ul>
-        </div>
-        <div>
-          <h2>Tentang kamus isyarat</h2>
-          <p>
-            Peragaan isyarat dan pengenalan isyarat memakai rekaman tim kami sendiri. Lihat isinya di{' '}
-            <Link href="/kamus">kamus isyarat</Link>. Kamus terus bertambah seiring tim merekam kosakata baru.
-          </p>
+      </section>
+
+      <section className="start" ref={startRef} id="mulai">
+        <div className="start-inner">
+          <div className="start-copy">
+            <h2>Siap mengobrol?</h2>
+            <p>Isi nama dan pilih caramu berkomunikasi. Setelah ruang dibuat, kirim tautannya ke lawan bicara. Satu ruang untuk dua orang.</p>
+            <form className="join" onSubmit={join}>
+              <label className="field">
+                <span>Diajak teman? Masukkan kode ruangnya</span>
+                <div className="inline">
+                  <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="mis. abc-def-ghi" />
+                  <button className="btn">Gabung</button>
+                </div>
+              </label>
+            </form>
+            {err && <p className="error" role="alert">{err}</p>}
+            <p className="tip">Paling lancar di Google Chrome atau Microsoft Edge. Video tidak disimpan, dan pengenalan tangan berjalan di perangkatmu sendiri.</p>
+          </div>
+          <div className="start-form">
+            <ProfileForm submitLabel="Buat ruang baru" onSubmit={create} busy={busy} />
+          </div>
         </div>
       </section>
     </main>

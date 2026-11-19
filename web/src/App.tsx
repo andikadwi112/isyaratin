@@ -45,12 +45,6 @@ export function App() {
         </header>
       )}
       <Suspense fallback={<div className="center-fill"><div className="spinner" aria-label="Memuat" /></div>}>{page}</Suspense>
-      {!room && (
-        <footer className="footer">
-          <div>Isyaratin · tugas mata kuliah Perancangan Aplikasi</div>
-          <div>Video tidak disimpan. Pengenalan tangan dan suara berjalan di perangkatmu.</div>
-        </footer>
-      )}
     </div>
   );
 }

@@ -10,4 +10,5 @@ rsync -a --delay-updates dist/ /var/www/rwsys/
 # hapus aset build lama (>1 hari) agar tab yang masih terbuka tidak langsung rusak
 find /var/www/rwsys/assets -type f -mtime +1 -delete 2>/dev/null || true
 systemctl restart rwsys
+systemctl reload nginx   # kosongkan open_file_cache agar index.html baru langsung tersaji
 echo "deploy OK"
