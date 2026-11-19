@@ -46,7 +46,7 @@ export function Room({ code }: { code: string }) {
           ) : (
             <p className="muted">Kamu orang pertama di ruang ini. Setelah masuk, kirim tautannya ke lawan bicara.</p>
           )}
-          <p className="muted small">Browser akan meminta izin kamera dan mikrofon. Pilih "Izinkan" agar lawan bicara bisa melihat dan mendengarmu.</p>
+          <p className="muted small">Browser akan meminta izin kamera dan mikrofon. Pilih "Izinkan" agar lawan bicara bisa melihat dan mendengarmu. Ada kendala? <Link href="/cek">Cek perangkat</Link>.</p>
           <ProfileForm submitLabel="Masuk ke ruang" suggestedRole={suggested} onSubmit={(p) => { primeSpeech(); setProfile(p); setJoined(true); }} />
         </div>
       </main>
@@ -372,6 +372,21 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
     if (status === 'full' || status === 'replaced') { streamRef.current?.getTracks().forEach((t) => t.stop()); setStreamReady(false); }
   }, [status]);
 
+  // Layar HP jangan mati selama panggilan (pengguna isyarat tidak menyentuh layar; kamera ikut berhenti bila layar mati)
+  useEffect(() => {
+    const wl = (navigator as any).wakeLock;
+    if (!wl) return;
+    let lock: any = null;
+    let stop = false;
+    const acquire = async () => {
+      if (stop || document.visibilityState !== 'visible') return;
+      try { lock = await wl.request('screen'); } catch { /* ditolak (mis. hemat baterai) */ }
+    };
+    acquire();
+    document.addEventListener('visibilitychange', acquire);
+    return () => { stop = true; document.removeEventListener('visibilitychange', acquire); lock?.release?.().catch?.(() => {}); };
+  }, []);
+
   // ---- aksi ----
   const sendText = (text: string) => {
     const t = text.trim();
@@ -503,7 +518,7 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
               </button>
             </>
           )}
-          <button className="ctl" onClick={copyInvite}><Icon name="share" /><span>Undang</span></button>
+          <button className="ctl ctl-invite" onClick={copyInvite}><Icon name="share" /><span>Undang</span></button>
           <button className="ctl panel-toggle" onClick={() => setPanelOpen(!panelOpen)} aria-pressed={panelOpen}><Icon name="book" /><span>Panel</span></button>
           <button className="ctl danger" onClick={leave}><Icon name="phoneOff" /><span>Akhiri</span></button>
         </div>

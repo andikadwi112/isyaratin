@@ -8,6 +8,7 @@ const Room = lazy(() => import('./pages/Room').then((m) => ({ default: m.Room })
 const Recorder = lazy(() => import('./pages/Recorder').then((m) => ({ default: m.Recorder })));
 const Dictionary = lazy(() => import('./pages/Dictionary').then((m) => ({ default: m.Dictionary })));
 const Login = lazy(() => import('./pages/Login').then((m) => ({ default: m.Login })));
+const Cek = lazy(() => import('./pages/Cek').then((m) => ({ default: m.Cek })));
 const Admin = lazy(() => import('./pages/Admin').then((m) => ({ default: m.Admin })));
 
 export function App() {
@@ -21,6 +22,7 @@ export function App() {
   else if (p === '/kamus') page = <Dictionary />;
   else if (p === '/masuk') page = <Login />;
   else if (p === '/admin') page = <Admin />;
+  else if (p === '/cek') page = <Cek />;
   else if (p === '/') page = <Home />;
   else page = <NotFound room={p.startsWith('/r/')} />;
 
@@ -36,6 +38,7 @@ export function App() {
             <Link href="/" className="wordmark">Isyaratin</Link>
             <nav aria-label="Menu utama">
               {nav('/kamus', 'Kamus')}
+              {nav('/cek', 'Cek perangkat')}
               {me && nav('/rekam', 'Studio rekam')}
               {me?.role === 'admin' && nav('/admin', 'Admin')}
               {me ? (

@@ -187,6 +187,18 @@ async function handle(req, res) {
     return send(res, 200, { peers, full: peers.length >= 2 });
   }
 
+  // --- laporan cek perangkat (publik, dibatasi) ---
+  if (p === '/api/diag' && m === 'POST') {
+    if (hit(`diag:${ip}`) > 20) throw new HttpError(429, 'Terlalu banyak laporan. Coba lagi nanti.');
+    const b = await readJson(req, 32 * 1024);
+    if (!Array.isArray(b.results) || b.results.length > 30) throw new HttpError(400, 'Laporan tidak valid');
+    const results = b.results.map((r) => ({ id: str(r?.id, 30), status: ['ok', 'warn', 'fail', 'skip'].includes(r?.status) ? r.status : 'skip', detail: str(r?.detail, 400) }));
+    const summary = results.map((r) => `${r.id}:${r.status}`).join(' ');
+    db.diagAdd(str(b.name, 40) || null, str(req.headers['user-agent'], 300), summary, JSON.stringify(results));
+    log('diag', str(b.name, 40), summary);
+    return send(res, 201, { ok: true });
+  }
+
   // --- autentikasi ---
   // 200 + user:null (bukan 401) agar pengunjung biasa tidak memunculkan error di konsol
   if (p === '/api/auth/me' && m === 'GET') return send(res, 200, { user: user ? publicUser(user) : null });
@@ -291,6 +303,7 @@ async function handle(req, res) {
       return send(res, 200, { live, recent: db.callsRecent() });
     }
     if (p === '/api/admin/users' && m === 'GET') return send(res, 200, { users: db.users() });
+    if (p === '/api/admin/diag' && m === 'GET') return send(res, 200, { reports: db.diagList() });
     if (p === '/api/admin/users' && m === 'POST') {
       const b = await readJson(req, 4096);
       const username = normUsername(b.username);

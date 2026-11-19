@@ -6,8 +6,8 @@ import { LoopPreview } from '../components/LoopPreview';
 import { Modal } from '../components/Modal';
 import { Link } from '../router';
 
-type Tab = 'ringkasan' | 'kamus' | 'tim' | 'panggilan' | 'data';
-const TABS: [Tab, string][] = [['ringkasan', 'Ringkasan'], ['kamus', 'Kamus'], ['tim', 'Akun tim'], ['panggilan', 'Panggilan'], ['data', 'Cadangan data']];
+type Tab = 'ringkasan' | 'kamus' | 'tim' | 'panggilan' | 'perangkat' | 'data';
+const TABS: [Tab, string][] = [['ringkasan', 'Ringkasan'], ['kamus', 'Kamus'], ['tim', 'Akun tim'], ['panggilan', 'Panggilan'], ['perangkat', 'Cek perangkat'], ['data', 'Cadangan data']];
 
 export function Admin() {
   const me = useMe();
@@ -45,6 +45,7 @@ export function Admin() {
       {tab === 'kamus' && <Lexicon />}
       {tab === 'tim' && <Team myId={me.id} />}
       {tab === 'panggilan' && <Calls />}
+      {tab === 'perangkat' && <DeviceReports />}
       {tab === 'data' && <DataTools />}
       </div>
     </main>
@@ -324,5 +325,30 @@ function DataTools() {
         {err && <p className="error" role="alert">{err}</p>}
       </section>
     </div>
+  );
+}
+
+function DeviceReports() {
+  const { data, err } = useLoad(api.admin.diag);
+  if (err) return <p className="error">{err}</p>;
+  if (!data) return <div className="spinner" aria-label="Memuat" />;
+  const mark = (st: string) => (st === 'ok' ? '✓' : st === 'fail' ? '✕' : st === 'warn' ? '!' : '–');
+  return (
+    <section>
+      <p className="muted small">Hasil dari halaman <Link href="/cek">Cek perangkat</Link> yang dikirim pengguna (100 terakhir). Tidak berisi gambar atau suara.</p>
+      {data.reports.length === 0 && <p className="muted">Belum ada laporan.</p>}
+      <div className="stack">
+        {data.reports.map((r) => (
+          <details key={r.id} className="report">
+            <summary>
+              <b>{r.name || 'tanpa nama'}</b> · {fmtTime(r.created_at)} · {/Android/i.test(r.ua) ? 'HP Android' : 'PC/laptop'} ·{' '}
+              {r.results.map((x) => <span key={x.id} className={`rk ${x.status}`} title={x.id}>{mark(x.status)}</span>)}
+            </summary>
+            <ul>{r.results.map((x) => <li key={x.id}><b>{x.id}</b> ({x.status}): {x.detail || '-'}</li>)}</ul>
+            <p className="muted small">{r.ua}</p>
+          </details>
+        ))}
+      </div>
+    </section>
   );
 }

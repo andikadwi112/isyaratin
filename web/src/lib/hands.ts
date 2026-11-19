@@ -10,6 +10,8 @@ export type Hand = number[] | null;
 export interface Frame { l: Hand; r: Hand; t?: number }
 
 let loader: Promise<HandLandmarker> | null = null;
+/** delegate yang sedang dipakai ('GPU' | 'CPU'), untuk halaman cek perangkat */
+export let activeDelegate: 'GPU' | 'CPU' | null = null;
 // MediaPipe mewajibkan timestamp naik terus untuk SATU instance landmarker yang dipakai bersama
 let lastTs = -1;
 
@@ -17,6 +19,7 @@ let lastTs = -1;
 export function reloadHandLandmarkerCPU(): Promise<HandLandmarker> {
   loader = (async () => {
     const files = await FilesetResolver.forVisionTasks('/mediapipe/wasm');
+    activeDelegate = 'CPU';
     return HandLandmarker.createFromOptions(files, {
       baseOptions: { modelAssetPath: '/models/hand_landmarker.task', delegate: 'CPU' },
       runningMode: 'VIDEO', numHands: 2,
@@ -40,7 +43,8 @@ export function loadHandLandmarker(): Promise<HandLandmarker> {
           minHandPresenceConfidence: 0.6,
           minTrackingConfidence: 0.5,
         });
-      try { return await make('GPU'); } catch (e) { console.warn('GPU delegate gagal, pakai CPU', e); return make('CPU'); }
+      try { const g = await make('GPU'); activeDelegate = 'GPU'; return g; }
+      catch (e) { console.warn('GPU delegate gagal, pakai CPU', e); const c = await make('CPU'); activeDelegate = 'CPU'; return c; }
     })();
     loader.catch(() => { loader = null; });
   }
@@ -79,9 +83,11 @@ export class HandTracker {
     private video: HTMLVideoElement,
     private onFrame: (f: Frame) => void,
     private maxFps = 30,
-  ) {}
+  ) { this.baseFps = maxFps; }
+  private baseFps: number;
 
   private errors = 0;
+  private costAvg = 0; // rata-rata waktu deteksi per frame (ms)
   onFatal?: (e: unknown) => void;
 
   async start() {
@@ -97,7 +103,12 @@ export class HandTracker {
         const ts = Math.max(now, lastTs + 1);
         lastTs = ts;
         try {
+          const t0 = performance.now();
           const f = resultToFrame(lm.detectForVideo(v, ts), v.videoWidth / v.videoHeight);
+          // HP lambat: turunkan laju deteksi agar video call & UI tetap lancar (minimal 12 fps)
+          this.costAvg = this.costAvg ? this.costAvg * 0.9 + (performance.now() - t0) * 0.1 : performance.now() - t0;
+          const target = this.costAvg > 45 ? 12 : this.costAvg > 28 ? 18 : this.costAvg > 18 ? 24 : this.baseFps;
+          if (target !== this.maxFps) this.maxFps = Math.min(this.baseFps, target);
           f.t = now;
           this.onFrame(f);
           this.errors = 0;

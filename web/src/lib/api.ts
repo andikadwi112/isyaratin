@@ -39,6 +39,7 @@ export const api = {
 
   login: (username: string, password: string) => fetch('/api/auth/login', json('POST', { username, password })).then((r) => j<{ user: User }>(r)),
   logout: () => fetch('/api/auth/logout', { method: 'POST' }).then((r) => j(r)),
+  sendDiag: (name: string, results: { id: string; status: string; detail: string }[]) => fetch('/api/diag', json('POST', { name, results })).then((r) => j(r)),
   me: () => fetch('/api/auth/me').then((r) => (r.ok ? r.json().then((b) => (b.user ?? null) as User | null) : null)),
   changePassword: (current: string, next: string) => fetch('/api/auth/password', json('POST', { current, next })).then((r) => j(r)),
 
@@ -50,6 +51,7 @@ export const api = {
     updateUser: (id: number, f: Partial<{ name: string; role: string; active: boolean; password: string }>) => fetch(`/api/admin/users/${id}`, json('PATCH', f)).then((r) => j(r)),
     updateLabel: (label: string, f: { label?: string; kind?: 'static' | 'dynamic' }) => fetch(`/api/admin/labels/${encodeURIComponent(label)}`, json('PATCH', f)).then((r) => j(r)),
     deleteLabel: (label: string) => fetch(`/api/admin/labels/${encodeURIComponent(label)}`, { method: 'DELETE' }).then((r) => j(r)),
+    diag: () => fetch('/api/admin/diag').then((r) => j<{ reports: { id: number; name: string | null; ua: string; summary: string; results: { id: string; status: string; detail: string }[]; created_at: number }[] }>(r)),
     importData: (data: unknown) => fetch('/api/admin/import', json('POST', data)).then((r) => j<{ imported: number }>(r)),
   },
 };

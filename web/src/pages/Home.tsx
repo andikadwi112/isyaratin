@@ -81,7 +81,7 @@ export function Home() {
               </label>
             </form>
             {err && <p className="error" role="alert">{err}</p>}
-            <p className="tip">Paling lancar di Google Chrome atau Microsoft Edge. Video tidak disimpan, dan pengenalan tangan berjalan di perangkatmu sendiri.</p>
+            <p className="tip">Gunakan Google Chrome di laptop atau HP Android. Baru pertama kali? <Link href="/cek">Cek perangkatmu dulu</Link> (±1 menit). Video tidak disimpan, dan pengenalan tangan berjalan di perangkatmu sendiri.</p>
           </div>
           <div className="start-form">
             <ProfileForm submitLabel="Buat ruang baru" onSubmit={create} busy={busy} />
