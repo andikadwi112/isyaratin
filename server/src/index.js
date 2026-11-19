@@ -180,6 +180,12 @@ async function handle(req, res) {
   if (p === '/api/health') return send(res, 200, { ok: true });
 
   if (p === '/api/rooms' && m === 'POST') return send(res, 200, { code: newRoomCode() });
+  // info ruang untuk layar masuk: siapa yang sudah ada & perannya (untuk menyarankan peran tamu)
+  if ((mm = p.match(/^\/api\/rooms\/([a-z0-9]{3}-[a-z0-9]{3}-[a-z0-9]{3})$/)) && m === 'GET') {
+    const room = rooms.get(mm[1]);
+    const peers = room ? [...room.values()].map((w) => ({ name: w.info.name, role: w.info.role })) : [];
+    return send(res, 200, { peers, full: peers.length >= 2 });
+  }
 
   // --- autentikasi ---
   // 200 + user:null (bukan 401) agar pengunjung biasa tidak memunculkan error di konsol

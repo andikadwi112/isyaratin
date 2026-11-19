@@ -59,6 +59,16 @@ Keduanya cukup membuka browser, tanpa instal aplikasi.
     - semua hak anggota tim, ditambah halaman Admin (lihat bagian 4b)
 
 
+3b. ALUR PERAN DALAM PANGGILAN
+------------------------------
+ - Peran dipilih sendiri oleh tiap orang saat masuk ruang:
+   "Saya berisyarat" (Tuli) atau "Saya berbicara" (Dengar).
+ - Tamu yang membuka tautan undangan melihat siapa yang sudah ada di ruang
+   dan perannya, mis. "Rani sudah di ruang ini dan memilih berisyarat".
+   Peran tamu otomatis disarankan pasangannya (berbicara), tetap bisa diganti.
+ - Dua orang boleh memilih peran yang sama (mis. dua teman Tuli); aplikasi
+   memberi tahu di panel. Satu ruang maksimal dua orang.
+
 4. FITUR YANG SUDAH JADI (PROTOTIPE v0.1)
 -----------------------------------------
  [Beranda]       pilih nama & peran, buat ruang baru / gabung pakai kode

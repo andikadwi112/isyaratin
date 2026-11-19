@@ -7,7 +7,7 @@ import { HandCanvas, type HandCanvasHandle } from '../components/HandCanvas';
 import { SignPlayer, type SignPlayerHandle } from '../components/SignPlayer';
 import { HandTracker, hasHands, loadHandLandmarker } from '../lib/hands';
 import { Recognizer, SignComposer, type RecognizerLive, type Sample } from '../lib/recognizer';
-import { loadSamples } from '../lib/api';
+import { api, loadSamples } from '../lib/api';
 import { SpeechToText, primeSpeech, speak, stopSpeaking, sttSupported, ttsSupported, voiceName, type SttState } from '../lib/speech';
 import { navigate, Link } from '../router';
 
@@ -19,14 +19,32 @@ const QUICK = ['Halo!', 'Terima kasih', 'Bisa diulang?', 'Tolong bicara pelan-pe
 export function Room({ code }: { code: string }) {
   const [profile, setProfile] = useState<Profile | null>(getProfile());
   const [joined, setJoined] = useState(false);
+  const [info, setInfo] = useState<{ peers: { name: string; role: 'tuli' | 'dengar' }[]; full: boolean } | null>(null);
+  useEffect(() => {
+    if (joined) return;
+    let stop = false;
+    const load = () => api.roomInfo(code).then((r) => !stop && setInfo(r)).catch(() => {});
+    load();
+    const iv = window.setInterval(load, 5000); // tamu bisa membuka tautan sebelum tuan rumah masuk
+    return () => { stop = true; clearInterval(iv); };
+  }, [code, joined]);
+  const host = info?.peers[0];
+  const suggested = host ? (host.role === 'tuli' ? 'dengar' : 'tuli') : undefined;
   if (!joined || !profile) {
     return (
       <main className="lobby">
         <Link href="/" className="wordmark">Isyaratin</Link>
         <div className="box lobby-card">
           <h1>Masuk ke ruang <code>{code}</code></h1>
-          <p className="muted">Browser akan meminta izin kamera dan mikrofon. Pilih "Izinkan" agar lawan bicara bisa melihat dan mendengarmu.</p>
-          <ProfileForm submitLabel="Masuk ke ruang" onSubmit={(p) => { primeSpeech(); setProfile(p); setJoined(true); }} />
+          {info?.full ? (
+            <p className="warn">Ruang ini sudah berisi dua orang. Kamu tidak bisa bergabung kecuali salah satu keluar.</p>
+          ) : host ? (
+            <p className="host-note"><b>{host.name}</b> sudah di ruang ini dan memilih <b>{host.role === 'tuli' ? 'berisyarat' : 'berbicara'}</b>. Kami pilihkan peran pasangannya untukmu, tapi kamu tetap bisa menggantinya.</p>
+          ) : (
+            <p className="muted">Kamu orang pertama di ruang ini. Setelah masuk, kirim tautannya ke lawan bicara.</p>
+          )}
+          <p className="muted small">Browser akan meminta izin kamera dan mikrofon. Pilih "Izinkan" agar lawan bicara bisa melihat dan mendengarmu.</p>
+          <ProfileForm submitLabel="Masuk ke ruang" suggestedRole={suggested} onSubmit={(p) => { primeSpeech(); setProfile(p); setJoined(true); }} />
         </div>
       </main>
     );
@@ -350,6 +368,13 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
       </section>
 
       <aside className="panel">
+        {peer && peer.role === profile.role && (
+          <div className="psec same-role" role="status">
+            <p>Kalian berdua memilih <b>{isTuli ? 'berisyarat' : 'berbicara'}</b>. {isTuli
+              ? 'Isyarat masing-masing tetap diterjemahkan jadi teks; ketik juga bisa dipakai.'
+              : 'Panggilan berjalan seperti video call biasa dengan teks ucapan.'} Jika salah pilih, keluar lalu masuk lagi dengan peran lain.</p>
+          </div>
+        )}
         {(mediaIssue.video || mediaIssue.audio) && (
           <div className="psec media-issue" role="alert">
             <p><b>{mediaIssueText(mediaIssue)}</b></p>

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Role } from '../lib/call';
 import { getProfile, saveProfile, type Profile } from '../lib/profile';
 import { Icon } from './Icons';
@@ -26,10 +26,12 @@ export function RolePicker({ role, onChange }: { role: Role; onChange(r: Role): 
   );
 }
 
-export function ProfileForm({ submitLabel, onSubmit, busy }: { submitLabel: string; onSubmit(p: Profile): void; busy?: boolean }) {
+export function ProfileForm({ submitLabel, onSubmit, busy, suggestedRole }: { submitLabel: string; onSubmit(p: Profile): void; busy?: boolean; suggestedRole?: Role }) {
   const init = getProfile();
   const [name, setName] = useState(init?.name ?? '');
-  const [role, setRole] = useState<Role>(init?.role ?? 'dengar');
+  const [role, setRole] = useState<Role>(suggestedRole ?? init?.role ?? 'dengar');
+  // saran peran bisa datang belakangan (setelah info ruang dimuat)
+  useEffect(() => { if (suggestedRole) setRole(suggestedRole); }, [suggestedRole]);
   return (
     <form
       className="stack"

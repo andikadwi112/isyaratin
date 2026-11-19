@@ -16,6 +16,7 @@ const json = (method: string, body?: unknown): RequestInit => ({
 
 export const api = {
   createRoom: () => fetch('/api/rooms', { method: 'POST' }).then((r) => j<{ code: string }>(r)),
+  roomInfo: (code: string) => fetch(`/api/rooms/${code}`).then((r) => j<{ peers: { name: string; role: 'tuli' | 'dengar' }[]; full: boolean }>(r)),
   signs: () => fetch('/api/signs').then((r) => j<{ version: number; signs: SignInfo[] }>(r)),
   samplesFor: (label: string) => fetch(`/api/signs/label/${encodeURIComponent(label)}`).then((r) => j<{ samples: Sample[] }>(r)),
   addSample: (s: { label: string; kind: 'static' | 'dynamic'; frames: Frame[] }) => fetch('/api/signs/samples', json('POST', s)).then((r) => j<{ id: number }>(r)),
