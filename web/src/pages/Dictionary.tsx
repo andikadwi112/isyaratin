@@ -42,6 +42,7 @@ export function Dictionary() {
       {samples === null ? <div className="spinner" /> : entries.length === 0 ? (
         <p className="empty">Kamus masih kosong. Isyarat akan muncul di sini setelah tim merekamnya di <Link href="/rekam">studio rekam</Link>.</p>
       ) : (
+        <>
         <div className="dict-grid">
           {shown.map((s) => (
             <button key={s.label} className="dict-card" onClick={() => { player.current?.clear(); player.current?.enqueue(s.label); }}>
@@ -51,7 +52,32 @@ export function Dictionary() {
             </button>
           ))}
         </div>
+        <Credits samples={samples ?? []} />
+        </>
       )}
     </main>
+  );
+}
+
+/** Atribusi dataset publik yang dipakai (syarat lisensi Creative Commons). */
+const DATASETS: { match: RegExp; text: string; url: string; license: string }[] = [
+  { match: /Kemendikdasmen/, text: 'BISINDO Dataset (abjad A–Z sesuai acuan Kemendikdasmen), Mendeley Data', url: 'https://data.mendeley.com/datasets/4xnkvr88tk/1', license: 'CC BY 4.0' },
+  { match: /UMN/, text: 'BISINDO Indonesian Sign Language: Alphabet Image Data, S. A. Sanjaya, Universitas Multimedia Nusantara', url: 'https://data.mendeley.com/datasets/ywnjpbcz8m/1', license: 'CC BY 4.0' },
+  { match: /WL-BISINDO/, text: 'WL-BISINDO: Word-Level BISINDO video dataset (varian Banten)', url: 'https://github.com/AceKinnn/WL-BISINDO', license: 'CC BY-NC 4.0' },
+];
+
+function Credits({ samples }: { samples: Sample[] }) {
+  const used = DATASETS.filter((d) => samples.some((s) => d.match.test(s.recorder ?? '')));
+  if (!used.length) return null;
+  return (
+    <section className="credits">
+      <h2>Sumber data</h2>
+      <p>Sebagian contoh isyarat diolah dari dataset publik berikut. Foto/video aslinya tidak ditampilkan; yang dipakai hanya titik sendi tangan hasil deteksi MediaPipe.</p>
+      <ul>
+        {used.map((d) => (
+          <li key={d.url}><a href={d.url} target="_blank" rel="noopener noreferrer">{d.text}</a> · lisensi {d.license}</li>
+        ))}
+      </ul>
+    </section>
   );
 }

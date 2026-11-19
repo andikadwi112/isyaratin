@@ -77,7 +77,7 @@ export function boundsOf(frames: Frame[], pad = 0.35): [number, number, number, 
     }
   }
   if (!Number.isFinite(x0)) return [0, 0, 1, 1];
-  const w = x1 - x0, h = y1 - y0, size = Math.max(w, h, 0.25) * (1 + pad);
+  const w = x1 - x0, h = y1 - y0, size = Math.max(w, h, 0.12) * (1 + pad);
   const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
   return [cx - size / 2, cy - size / 2, size, size];
 }

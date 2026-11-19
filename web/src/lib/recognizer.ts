@@ -12,20 +12,25 @@ import type { Frame, Hand } from './hands';
 
 export interface Sample { id: number; label: string; kind: 'static' | 'dynamic'; frames: Frame[]; recorder?: string | null }
 
-interface HandFeat { s: Float32Array; v: [number, number]; size: number }
-export interface Feat { l: HandFeat | null; r: HandFeat | null; speed: number }
+interface HandFeat { s: Float32Array; v: [number, number]; size: number; wx: number; wy: number }
+/** rel = posisi pergelangan kanan relatif terhadap kiri (dalam satuan ukuran tangan), jika dua tangan terlihat */
+export interface Feat { l: HandFeat | null; r: HandFeat | null; speed: number; rel: [number, number] | null }
 
 const MISS = 0.6;        // penalti jika satu tangan ada di template tapi tidak di input (atau sebaliknya)
 const VEL_W = 0.06;      // bobot arah/kecepatan pergelangan pada isyarat dinamis
 const VEL_SAT = 4;       // kecepatan disaturasi: arah gerak lebih penting daripada cepat-lambatnya
 const Z_W = 0.5;         // bobot sumbu kedalaman (z MediaPipe lebih noisy)
-const STILL = 1.6;       // batas "tangan diam" (ukuran-tangan per detik)
+const STILL = 1.6;
+const REL_W = Number((globalThis as any).__REL_W ?? 0.08); // bobot posisi relatif antar dua tangan       // batas "tangan diam" (ukuran-tangan per detik)
 const DYN_FPS = 15;      // laju sampling untuk pencocokan dinamis
 
 // ---------- fitur ----------
 function handShape(h: number[]): { s: Float32Array; size: number; wx: number; wy: number } {
   const wx = h[0], wy = h[1], wz = h[2];
-  const size = Math.hypot(h[27] - wx, h[28] - wy) || 1e-3; // pergelangan → pangkal jari tengah
+  // ukuran tangan = rata-rata panjang 4 tulang telapak (lebih stabil terhadap rotasi daripada satu tulang)
+  let size = 0;
+  for (const k of [5, 9, 13, 17]) size += Math.hypot(h[k * 3] - wx, h[k * 3 + 1] - wy, (h[k * 3 + 2] - wz) * Z_W);
+  size = size / 4 || 1e-3;
   const s = new Float32Array(63);
   for (let i = 0; i < 21; i++) {
     s[i * 3] = (h[i * 3] - wx) / size;
@@ -60,9 +65,13 @@ export class Featurizer {
       speed = Math.max(speed, Math.hypot(vx, vy));
       const mag = Math.hypot(vx, vy);
       const k = mag > 0 ? (VEL_SAT * mag) / (VEL_SAT + mag) / mag : 0; // |v'| = SAT·|v|/(SAT+|v|)
-      return { s, v: [vx * k, vy * k], size };
+      return { s, v: [vx * k, vy * k], size, wx, wy };
     };
-    return { l: one(f.l, 'l'), r: one(f.r, 'r'), speed };
+    const l = one(f.l, 'l'), r = one(f.r, 'r');
+    const rel: [number, number] | null = l && r
+      ? [(r.wx - l.wx) / ((l.size + r.size) / 2), (r.wy - l.wy) / ((l.size + r.size) / 2)]
+      : null;
+    return { l, r, speed, rel };
   }
 }
 
@@ -87,7 +96,11 @@ export function frameDist(a: Feat, b: Feat, useVel: boolean): number {
     d += rms(A.s, B.s);
     if (useVel) d += VEL_W * Math.hypot(A.v[0] - B.v[0], A.v[1] - B.v[1]);
   }
-  return n ? d / n : MISS;
+  if (!n) return MISS;
+  d /= n;
+  // isyarat dua tangan: jarak & arah antar tangan ikut menentukan
+  if (a.rel && b.rel) d += REL_W * Math.hypot(a.rel[0] - b.rel[0], a.rel[1] - b.rel[1]);
+  return d;
 }
 
 const present = (f: Feat) => !!(f.l || f.r);
@@ -105,6 +118,13 @@ function resampleByTime(frames: Frame[], fps = DYN_FPS): Frame[] {
     out.push({ ...frames[j], t });
   }
   return out;
+}
+
+/** Versi cermin sebuah frame (kiri↔kanan): agar isyarat peraga kidal / foto tercermin tetap dikenali.
+ *  Fitur memakai koordinat relatif pergelangan, jadi cukup membalik tanda sumbu x. */
+export function mirrorFrame(f: Frame): Frame {
+  const flip = (h: Hand) => (h ? h.map((v, i) => (i % 3 === 0 ? -v : v)) : null);
+  return { l: flip(f.r), r: flip(f.l), t: f.t };
 }
 
 /** Buang frame tanpa tangan di awal/akhir rekaman. */
@@ -205,9 +225,13 @@ export class Recognizer {
 
   static readonly HOLD_FRAMES = 9;
 
-  load(samples: Sample[]) {
+  load(input: Sample[], mirror = true) {
     this.staticPts = [];
     this.templates = [];
+    // tambahkan versi cermin tiap contoh (id negatif agar kalibrasi tetap per-contoh)
+    const samples = mirror
+      ? [...input, ...input.map((s) => ({ ...s, id: -s.id - 1, frames: s.frames.map(mirrorFrame) }))]
+      : input;
     const statics = samples.filter((s) => s.kind === 'static');
     const dyns = samples.filter((s) => s.kind === 'dynamic');
 
@@ -282,6 +306,9 @@ export class Recognizer {
     const dist = best.find((b) => b.label === label)!.d;
     return { label, dist };
   }
+
+  /** Klasifikasi satu frame statis (untuk evaluasi akurasi). */
+  predictStatic(frame: Frame) { return this.classifyStatic(new Featurizer().push(frame, 0)); }
 
   /** Proses satu frame kamera. Mengembalikan event jika ada isyarat yang dikenali. */
   push(frame: Frame, t: number): RecognizerEvent | null {

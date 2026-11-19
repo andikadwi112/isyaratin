@@ -224,6 +224,28 @@ Keduanya cukup membuka browser, tanpa instal aplikasi.
  - Update keamanan otomatis (unattended-upgrades), sertifikat auto-renew
 
 
+10b. DATASET DASAR (SUDAH DIIMPOR)
+-----------------------------------
+ Abjad jari A-Z diolah dari dua dataset foto publik (lisensi CC BY 4.0):
+  - BISINDO Dataset (acuan abjad Kemendikdasmen), Mendeley Data 4xnkvr88tk
+  - BISINDO Alphabet Image Data, S. A. Sanjaya, Univ. Multimedia Nusantara,
+    Mendeley Data ywnjpbcz8m
+ Proses: foto -> MediaPipe Hand Landmarker (Python) -> titik sendi tangan ->
+ format kamus Isyaratin -> pembersihan otomatis (contoh yang tidak konsisten
+ dengan hurufnya dibuang, leave-one-out) -> 225 contoh untuk 26 huruf.
+ Foto asli tidak disimpan di aplikasi, hanya titik sendi tangan.
+
+ Hasil uji akurasi (jujur, untuk laporan):
+  - dilatih dengan satu dataset, diuji dataset lain (peraga baru): 30-48%
+  - gabungan dua dataset, uji silang 4-fold sebelum dibersihkan: +-65%
+  - huruf yang tangannya saling menutupi (mis. M, N) sering tertukar karena
+    pendeteksi hanya melihat telapak terbuka (keterbatasan MediaPipe).
+ Artinya: dataset publik cukup sebagai DASAR dan untuk animasi kamus, tapi
+ akurasi pengenalan naik banyak jika tim menambah rekaman sendiri.
+
+ Kosakata kata: dataset WL-BISINDO (32 kata, CC BY-NC 4.0, varian Banten)
+ hanya tersedia lewat Kaggle (perlu login), belum diimpor.
+
 11. KETERBATASAN (JUJUR UNTUK PRESENTASI)
 -----------------------------------------
  - Mengenali KATA PER KATA (kosakata terbatas), bukan kalimat isyarat yang
