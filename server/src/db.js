@@ -82,6 +82,7 @@ export function openDb(file) {
 
     callStart: db.prepare(`INSERT INTO calls (room, roles, started_at) VALUES (?, ?, ?)`),
     callEnd: db.prepare(`UPDATE calls SET ended_at = ? WHERE id = ? AND ended_at IS NULL`),
+    callRoles: db.prepare(`UPDATE calls SET roles = ? WHERE id = ?`),
     callsRecent: db.prepare(`SELECT id, room, roles, started_at, ended_at FROM calls ORDER BY id DESC LIMIT 50`),
     callStats: db.prepare(`SELECT COUNT(*) AS n, COALESCE(AVG(ended_at - started_at), 0) AS avg_ms,
                            COALESCE(SUM(ended_at - started_at), 0) AS total_ms FROM calls WHERE started_at >= ? AND ended_at IS NOT NULL`),
@@ -145,6 +146,7 @@ export function openDb(file) {
 
     callStart: (room, roles) => Number(q.callStart.run(room, roles, Date.now()).lastInsertRowid),
     callEnd: (id) => q.callEnd.run(Date.now(), id),
+    callRoles: (id, roles) => q.callRoles.run(roles, id),
     callsRecent: () => q.callsRecent.all(),
     callStats: (since) => q.callStats.get(since),
     recorders: () => q.recorders.all(),

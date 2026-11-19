@@ -116,6 +116,7 @@ export class CallSession {
         this.createPc();
         break;
       case 'peer-resumed':
+      case 'peer-role':
         this.setPeer(msg.peer);
         break;
       case 'peer-left':
@@ -320,6 +321,8 @@ export class CallSession {
   }
 
   sendCaption(c: Omit<Caption, 'from' | 'at'>) { this.sendWs({ type: 'caption', ...c }); }
+  /** Ganti peran tanpa memutus panggilan (juga dipakai saat menyambung ulang). */
+  setRole(role: Role) { this.me = { ...this.me, role }; this.sendWs({ type: 'role', role }); }
   sendState(state: PeerState) { this.sendWs({ type: 'state', state }); }
 
   /** Tambahkan track baru (mis. kamera/mic yang baru diizinkan) ke panggilan yang sedang berjalan. */

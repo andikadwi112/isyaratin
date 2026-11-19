@@ -475,6 +475,17 @@ function onMessage(ws, raw) {
   }
 
   if (msg.type === 'ice' && ws.room) return sendWs(ws, { type: 'ice', iceServers: turnCredentials() });
+  // ganti peran di tengah panggilan
+  if (msg.type === 'role' && ws.room && ws.info) {
+    ws.info.role = msg.role === 'tuli' ? 'tuli' : 'dengar';
+    const room = rooms.get(ws.room);
+    for (const other of room?.values() ?? []) if (other !== ws) sendWs(other, { type: 'peer-role', peer: ws.info });
+    const id = callIds.get(ws.room);
+    if (id != null && room) {
+      try { db.callRoles(id, [...room.values()].map((w) => w.info.role).sort().join('+')); } catch (e) { log('callRoles', e); }
+    }
+    return;
+  }
   if (msg.type === 'leave') return leave(ws);
   if (msg.type === 'ping') return sendWs(ws, { type: 'pong', t: Number(msg.t) || 0 });
 

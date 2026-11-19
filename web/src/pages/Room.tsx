@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CallSession, type CallStatus, type Caption, type NetStats, type PeerInfo, type PeerState } from '../lib/call';
-import { getProfile, type Profile } from '../lib/profile';
+import { CallSession, type CallStatus, type Caption, type NetStats, type PeerInfo, type PeerState, type Role } from '../lib/call';
+import { getProfile, saveProfile, type Profile } from '../lib/profile';
 import { ProfileForm } from '../components/ProfileForm';
 import { Icon } from '../components/Icons';
 import { HandCanvas, type HandCanvasHandle } from '../components/HandCanvas';
@@ -29,7 +29,8 @@ export function Room({ code }: { code: string }) {
     return () => { stop = true; clearInterval(iv); };
   }, [code, joined]);
   const host = info?.peers[0];
-  const suggested = host ? (host.role === 'tuli' ? 'dengar' : 'tuli') : undefined;
+  const fromLink = roleFromLink();
+  const suggested = host ? (host.role === 'tuli' ? 'dengar' : 'tuli') : fromLink;
   if (!joined || !profile) {
     return (
       <main className="lobby">
@@ -40,6 +41,8 @@ export function Room({ code }: { code: string }) {
             <p className="warn">Ruang ini sudah berisi dua orang. Kamu tidak bisa bergabung kecuali salah satu keluar.</p>
           ) : host ? (
             <p className="host-note"><b>{host.name}</b> sudah di ruang ini dan memilih <b>{host.role === 'tuli' ? 'berisyarat' : 'berbicara'}</b>. Kami pilihkan peran pasangannya untukmu, tapi kamu tetap bisa menggantinya.</p>
+          ) : fromLink ? (
+            <p className="host-note">Temanmu mengundangmu sebagai <b>{fromLink === 'tuli' ? 'pengguna isyarat' : 'pembicara'}</b>. Peran itu sudah kami pilihkan, tapi kamu tetap bisa menggantinya.</p>
           ) : (
             <p className="muted">Kamu orang pertama di ruang ini. Setelah masuk, kirim tautannya ke lawan bicara.</p>
           )}
@@ -58,7 +61,10 @@ const STATUS_TEXT: Record<CallStatus, string> = {
 };
 
 function Call({ code, profile }: { code: string; profile: Profile }) {
-  const isTuli = profile.role === 'tuli';
+  const [role, setRole] = useState<Role>(profile.role);
+  const isTuli = role === 'tuli';
+  const roleRef = useRef(role);
+  roleRef.current = role;
   const localV = useRef<HTMLVideoElement>(null);
   const remoteV = useRef<HTMLVideoElement>(null);
   const overlay = useRef<HandCanvasHandle>(null);
@@ -123,7 +129,7 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
       if (localV.current) localV.current.srcObject = stream;
       setStreamReady(true);
 
-      const call = new CallSession(code, { name: profile.name, role: profile.role }, stream, {
+      const call = new CallSession(code, { name: profile.name, role: roleRef.current }, stream, {
         status: setStatus,
         peer: setPeer,
         peerState: setPeerState,
@@ -144,8 +150,9 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
           clearTimeout(capTimer);
           if (c.final) capTimer = window.setTimeout(() => setOverlayCap(null), 7000);
           if (c.final && c.text) {
-            if (isTuli && c.source !== 'sign') player.current?.enqueue(c.text);
-            if (!isTuli && c.source !== 'speech' && ttsRef.current) speak(c.text);
+            const tuli = roleRef.current === 'tuli';
+            if (tuli && c.source !== 'sign') player.current?.enqueue(c.text);
+            if (!tuli && c.source !== 'speech' && ttsRef.current) speak(c.text);
           }
         },
       });
@@ -159,7 +166,9 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
       streamRef.current?.getTracks().forEach((t) => t.stop());
       stopSpeaking();
     };
-  }, [code, profile, isTuli, toast, upsert]);
+    // peran sengaja tidak jadi dependensi: ganti peran tidak boleh memutus panggilan
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [code, profile.name, toast, upsert]);
 
   // gulir hanya kotak transkrip (bukan seluruh panel, agar animasi isyarat tetap terlihat)
   useEffect(() => { const b = linesBox.current; if (b) b.scrollTo({ top: b.scrollHeight, behavior: 'smooth' }); }, [lines]);
@@ -172,6 +181,20 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
       hasVideo: !!s && s.getVideoTracks().length > 0, hasAudio: !!s && s.getAudioTracks().length > 0,
     });
   }, [mic, cam, listening, signing, status, mediaIssue]);
+
+  // ganti peran di tengah panggilan: fitur menyesuaikan, koneksi video tetap
+  const changeRole = (next: Role) => {
+    if (next === role) return;
+    setRole(next);
+    saveProfile({ name: profile.name, role: next });
+    callRef.current?.setRole(next);
+    const tuli = next === 'tuli';
+    setSigning(tuli);
+    setListening(!tuli && sttSupported);
+    if (tuli) stopSpeaking();
+    setTts(!tuli && ttsSupported);
+    toast(tuli ? 'Peranmu sekarang: berisyarat. Isyaratmu akan dibaca kamera.' : 'Peranmu sekarang: berbicara. Ucapanmu akan diubah jadi teks.');
+  };
 
   // coba buka lagi kamera/mic yang tadi gagal, lalu kirim ke panggilan tanpa memutusnya
   const retryMedia = async () => {
@@ -257,10 +280,10 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
 
   const toggleMic = () => { const v = !mic; streamRef.current?.getAudioTracks().forEach((t) => (t.enabled = v)); setMic(v); };
   const toggleCam = () => { const v = !cam; streamRef.current?.getVideoTracks().forEach((t) => (t.enabled = v)); setCam(v); };
-  const invite = `${location.origin}/r/${code}`;
+  const invite = `${location.origin}/r/${code}?peran=${isTuli ? 'bicara' : 'isyarat'}`;
   const copyInvite = async () => {
     try {
-      if (navigator.share && /Mobi|Android/i.test(navigator.userAgent)) await navigator.share({ title: 'Isyaratin', text: 'Ayo video call di Isyaratin', url: invite });
+      if (navigator.share && /Mobi|Android/i.test(navigator.userAgent)) await navigator.share({ title: 'Isyaratin', text: `Ayo video call di Isyaratin. Kamu masuk sebagai ${isTuli ? 'pembicara' : 'pengguna isyarat'}.`, url: invite });
       else { await navigator.clipboard.writeText(invite); toast('Tautan undangan disalin'); }
     } catch { /* dibatalkan */ }
   };
@@ -310,7 +333,7 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
             ) : (
               <>
                 <h2>Menunggu lawan bicara</h2>
-                <p>Kirim tautan ini ke orang yang ingin kamu ajak bicara:</p>
+                <p>Kirim tautan ini ke orang yang ingin kamu ajak bicara. Tautannya menyarankan dia masuk sebagai <b>{isTuli ? 'pembicara' : 'pengguna isyarat'}</b>.</p>
                 <div className="invite">
                   <code>{invite}</code>
                   <button className="btn primary" onClick={copyInvite}><Icon name="copy" size={16} /> Salin</button>
@@ -337,7 +360,7 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
           {isTuli && live && live.holdProgress > 0 && (
             <div className="hold"><i style={{ width: `${live.holdProgress * 100}%` }} /></div>
           )}
-          <span className="local-name">Kamu</span>
+          <span className="local-name">Kamu · {isTuli ? 'berisyarat' : 'berbicara'}</span>
         </div>
 
         <div className="controls" role="toolbar" aria-label="Kontrol panggilan">
@@ -368,11 +391,12 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
       </section>
 
       <aside className="panel">
-        {peer && peer.role === profile.role && (
+        <RoleSwitch role={role} onChange={changeRole} />
+        {peer && peer.role === role && (
           <div className="psec same-role" role="status">
             <p>Kalian berdua memilih <b>{isTuli ? 'berisyarat' : 'berbicara'}</b>. {isTuli
               ? 'Isyarat masing-masing tetap diterjemahkan jadi teks; ketik juga bisa dipakai.'
-              : 'Panggilan berjalan seperti video call biasa dengan teks ucapan.'} Jika salah pilih, keluar lalu masuk lagi dengan peran lain.</p>
+              : 'Panggilan berjalan seperti video call biasa dengan teks ucapan.'} Jika salah pilih, ganti lewat tombol "Peranku" di atas.</p>
           </div>
         )}
         {(mediaIssue.video || mediaIssue.audio) && (
@@ -381,6 +405,7 @@ function Call({ code, profile }: { code: string; profile: Profile }) {
             <button className="btn sm" onClick={retryMedia}>Coba lagi</button>
           </div>
         )}
+        <RoleTips key={role} role={role} />
         {isTuli ? (
           <>
             <div className="psec">
@@ -521,4 +546,53 @@ function mediaIssueText(i: MediaIssue): string {
   if (i.video) parts.push(`Kamera ${why(i.video)}`);
   if (i.audio) parts.push(`mikrofon ${why(i.audio)}`);
   return parts.length ? `${parts.join(', ')}. Lawan bicara tidak akan ${i.video ? 'melihat' : 'mendengar'}mu sampai masalah ini beres.` : '';
+}
+
+/** Saran peran dari tautan undangan: ?peran=bicara | isyarat */
+function roleFromLink(): Role | undefined {
+  const v = new URLSearchParams(location.search).get('peran');
+  return v === 'bicara' ? 'dengar' : v === 'isyarat' ? 'tuli' : undefined;
+}
+
+const ROLE_TIPS: Record<Role, string[]> = {
+  tuli: [
+    'Duduk sekitar satu lengan dari kamera, tangan dan dada terlihat.',
+    'Cahaya dari depan, hindari jendela terang di belakangmu.',
+    'Tahan isyarat huruf sebentar sampai garis kuning penuh.',
+    'Turunkan tangan sekitar 2 detik untuk mengirim kalimat.',
+  ],
+  dengar: [
+    'Bicara jelas dengan kecepatan biasa, satu kalimat per napas.',
+    'Hindari bicara bersamaan dengan bunyi bacaan isyarat.',
+    'Lihat ke kamera saat lawan bicara berisyarat, ia butuh melihat wajahmu.',
+    'Kalau teks ucapan tidak jalan, pakai kolom ketik di bawah.',
+  ],
+};
+
+function RoleTips({ role }: { role: Role }) {
+  const key = `isy.tips.${role}`;
+  const [hidden, setHidden] = useState(() => { try { return localStorage.getItem(key) === '1'; } catch { return false; } });
+  if (hidden) return null;
+  return (
+    <div className="psec tips">
+      <h2 className="ph">Tips untuk yang {role === 'tuli' ? 'berisyarat' : 'berbicara'}</h2>
+      <ul>{ROLE_TIPS[role].map((t) => <li key={t}>{t}</li>)}</ul>
+      <button className="btn sm" onClick={() => { setHidden(true); try { localStorage.setItem(key, '1'); } catch { /* */ } }}>Mengerti</button>
+    </div>
+  );
+}
+
+function RoleSwitch({ role, onChange }: { role: Role; onChange(r: Role): void }) {
+  return (
+    <div className="psec role-switch">
+      <span className="rs-label">Peranku</span>
+      <div className="rs-seg" role="radiogroup" aria-label="Peranku di panggilan ini">
+        {(['tuli', 'dengar'] as const).map((r) => (
+          <button key={r} role="radio" aria-checked={role === r} className={`rs-${r} ${role === r ? 'on' : ''}`} onClick={() => onChange(r)}>
+            <Icon name={r === 'tuli' ? 'hand' : 'mic'} size={16} /> {r === 'tuli' ? 'Berisyarat' : 'Berbicara'}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 }
