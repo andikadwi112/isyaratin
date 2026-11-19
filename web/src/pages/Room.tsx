@@ -31,6 +31,9 @@ export function Room({ code }: { code: string }) {
   const host = info?.peers[0];
   const fromLink = roleFromLink();
   const suggested = host ? (host.role === 'tuli' ? 'dengar' : 'tuli') : fromLink;
+  // calon pengguna isyarat: panaskan model deteksi tangan sejak layar masuk (di latar belakang)
+  const likelyTuli = (suggested ?? profile?.role) === 'tuli';
+  useEffect(() => { if (likelyTuli) loadHandLandmarker().catch(() => {}); }, [likelyTuli]);
   if (!joined || !profile) {
     return (
       <main className="lobby">

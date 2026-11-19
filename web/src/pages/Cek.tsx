@@ -2,7 +2,7 @@
 // lalu (opsional) kirim hasilnya ke tim. Tidak ada gambar/suara yang dikirim, hanya hasil uji.
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
-import { activeDelegate, loadHandLandmarker, resultToFrame } from '../lib/hands';
+import { activeDelegate, handEngine, loadHandLandmarker, warmupMs } from '../lib/hands';
 import { Icon } from '../components/Icons';
 import { Link } from '../router';
 
@@ -167,25 +167,25 @@ export function Cek() {
     if (!cam || !video.current) set('deteksi-tangan', 'skip', 'Dilewati karena kamera tidak aktif.');
     else {
       try {
-        const lm = await loadHandLandmarker();
+        await loadHandLandmarker(); // pemanasan berjalan di Web Worker: halaman tetap responsif
         const v = video.current;
-        let n = 0, hands = 0, total = 0, ts = performance.now();
+        const costs: number[] = [];
+        let hands = 0, ts = performance.now();
         const end = performance.now() + 5000;
         while (performance.now() < end) {
           if (v.readyState >= 2) {
-            const t0 = performance.now();
-            ts = Math.max(ts + 1, t0);
-            const f = resultToFrame(lm.detectForVideo(v, ts), v.videoWidth / v.videoHeight);
-            total += performance.now() - t0; n++;
-            if (f.l || f.r) hands++;
+            ts = Math.max(ts + 1, performance.now());
+            const r = await handEngine.detect(v, ts);
+            if (r.frame) { costs.push(r.cost); if (r.frame.l || r.frame.r) hands++; }
           }
-          await sleep(40);
+          await sleep(30);
         }
-        const ms = n ? total / n : 0;
+        const n = costs.length;
+        const ms = n ? costs.sort((x, y) => x - y)[Math.floor(n / 2)] : 0; // median, tanpa pemanasan
         const where = activeDelegate === 'GPU' ? 'GPU' : 'CPU';
         const speed = ms < 20 ? 'cepat' : ms < 45 ? 'cukup' : 'lambat';
         const st: Status = ms >= 45 ? 'warn' : hands ? 'ok' : 'warn';
-        set('deteksi-tangan', st, `${speed} (${ms.toFixed(0)} ms/frame, ${where}). ${hands ? `Tangan terdeteksi di ${Math.round((100 * hands) / n)}% frame.` : 'Tangan belum terdeteksi: pastikan tangan terlihat jelas & cahaya cukup.'}${ms >= 45 ? ' Perangkat ini lambat untuk baca isyarat; video call tetap bisa.' : ''}`);
+        set('deteksi-tangan', st, `${speed}: ${ms.toFixed(0)} ms/frame (${where}), pemanasan awal ${(warmupMs / 1000).toFixed(1)} dtk di latar belakang. ${hands ? `Tangan terdeteksi di ${Math.round((100 * hands) / n)}% frame.` : 'Tangan belum terdeteksi: pastikan tangan terlihat jelas & cahaya cukup.'}${ms >= 45 ? ' Perangkat ini lambat untuk baca isyarat; video call tetap bisa.' : ''}`);
       } catch {
         set('deteksi-tangan', 'fail', 'Model deteksi tangan gagal dimuat. Perbarui Chrome atau coba perangkat lain.');
       }
