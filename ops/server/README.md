@@ -26,6 +26,7 @@ Ubuntu 22.04, 2 vCPU / 3,6 GB RAM, di belakang NAT 1:1 (IP privat 10.11.29.226 â
 | `sysctl-99-rwsys.conf` | `/etc/sysctl.d/99-rwsys.conf` |
 | `journald-size.conf` | `/etc/systemd/journald.conf.d/size.conf` |
 | `cron-rwsys-backup` | `/etc/cron.d/rwsys-backup` (backup SQLite harian ke `/var/backups/rwsys`, 14 hari) |
+| `modprobe-disable-sctp.conf` | `/etc/modprobe.d/disable-sctp.conf` (mitigasi NGINX2Root tahap kernel; jalankan `update-initramfs -u`, berlaku setelah reboot) |
 | `ufw-rules.txt` | aturan firewall (jalankan baris per baris; default deny incoming) |
 
 ## Membangun ulang server dari nol (ringkas)
