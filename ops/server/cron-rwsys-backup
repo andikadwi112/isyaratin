@@ -1,0 +1,2 @@
+# backup database Isyaratin tiap hari 03:15 WIB, simpan 14 hari
+15 3 * * * rwsys /usr/bin/sqlite3 /var/lib/rwsys/rwsys.db ".backup '/var/backups/rwsys/rwsys-$(date +\%F).db'" && find /var/backups/rwsys -name 'rwsys-*.db' -mtime +14 -delete

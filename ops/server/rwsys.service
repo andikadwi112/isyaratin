@@ -1,0 +1,45 @@
+[Unit]
+Description=Isyaratin API & signaling
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=rwsys
+Group=rwsys
+WorkingDirectory=/opt/rwsys/server
+EnvironmentFile=/etc/rwsys/env
+ExecStart=/usr/local/bin/node --max-old-space-size=256 src/index.js
+Restart=always
+RestartSec=2
+LimitNOFILE=65536
+UMask=0027
+MemoryMax=512M
+# sandbox
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/rwsys
+PrivateTmp=true
+PrivateDevices=true
+PrivateUsers=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target
